@@ -22,7 +22,7 @@ class ChannelInfo(object):
 
     def __init__(self, guid, name, description, icon, category, path,
                  channel_code=None, sort_order=255, language=None,
-                 ignore=False, fanart=None, poster=None, has_iptv=None):
+                 ignore=False, fanart=None, poster=None, has_iptv=None, service_interval=None):
         """ Creates a ChannelInfo object with basic information for a channel
 
         :param str guid:                        A unique GUID.
@@ -39,6 +39,7 @@ class ChannelInfo(object):
         :param str fanart:                      A fanart url/path.
         :param str poster:                      A poster url/path.
         :param str has_iptv:                    True if channel has support for IPTV Manager
+        :param int service_interval:            Set if the channel opts into service updates.
 
         """
 
@@ -74,6 +75,7 @@ class ChannelInfo(object):
         self.fanart = fanart
         self.poster = poster
         self.has_iptv = has_iptv
+        self.service_interval = service_interval
         self.enabled = False                  # enabled from the settings
         self.visible = False                  # hidden/visible due to country settings
         self.adaptiveAddonSelectable = False  # can the InputStream Adaptive be selected
@@ -267,7 +269,8 @@ class ChannelInfo(object):
                 ignore=channel.get("ignore", False),
                 fanart=channel.get("fanart", None),
                 poster=channel.get("poster", None),
-                has_iptv=channel.get("hasIptv", None)
+                has_iptv=channel.get("hasIptv", None),
+                service_interval=channel.get("serviceInterval", None)
             )
 
             channel_info.firstTimeMessage = channel.get("message", None)
