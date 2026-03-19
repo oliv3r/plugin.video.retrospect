@@ -2,6 +2,7 @@
 
 import json
 import os
+import tempfile
 import time
 import unittest
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
@@ -30,6 +31,20 @@ class TestRetroService(unittest.TestCase):
     def setUp(self) -> None:
         pass
 
+    def test_run_calls_setup_iptvsimple_at_startup(self) -> None:
+        """_run() calls IptvSimpleHelper.setup_iptvsimple() before entering the loop."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        instance.waitForAbort = MagicMock(return_value=True)
+
+        with patch('resources.lib.helpers.iptvsimplehelper.IptvSimpleHelper.setup_iptvsimple') as mock_setup, \
+                patch('resources.lib.service.RetroService._iptv_active', return_value=True), \
+                patch.object(instance, '_enroll_channels', return_value=[]):
+            instance._run()
+
+        mock_setup.assert_called_once_with()
+
     def test_run_exits_when_no_service_channels(self) -> None:
         """_run() exits without entering the waitForAbort loop when no tasks are enrolled."""
         from resources.lib.service import RetroService
@@ -37,7 +52,8 @@ class TestRetroService(unittest.TestCase):
         instance = RetroService()
         instance.waitForAbort = MagicMock(return_value=True)
 
-        with patch.object(instance, '_enroll_channels', return_value=[]):
+        with patch('resources.lib.helpers.iptvsimplehelper.IptvSimpleHelper.setup_iptvsimple'), \
+                patch.object(instance, '_enroll_channels', return_value=[]):
             instance._run()
 
         instance.waitForAbort.assert_not_called()
@@ -50,10 +66,25 @@ class TestRetroService(unittest.TestCase):
         instance.waitForAbort = MagicMock(return_value=True)
         task = _ChannelTask("Ch", MagicMock(), 0.0, 10)
 
-        with patch.object(instance, '_enroll_channels', return_value=[task]):
+        with patch('resources.lib.helpers.iptvsimplehelper.IptvSimpleHelper.setup_iptvsimple'), \
+                patch.object(instance, '_enroll_channels', return_value=[task]):
             instance._run()
 
         instance.waitForAbort.assert_called_once_with(_CHECK_INTERVAL)
+
+    def test_run_exits_when_all_task_intervals_are_none(self) -> None:
+        """_run() exits without looping when every enrolled task has interval=None."""
+        from resources.lib.service import RetroService, _ChannelTask
+
+        instance = RetroService()
+        instance.waitForAbort = MagicMock(return_value=True)
+        task = _ChannelTask("Ch", MagicMock(), 0.0, None)
+
+        with patch('resources.lib.helpers.iptvsimplehelper.IptvSimpleHelper.setup_iptvsimple'), \
+                patch.object(instance, '_enroll_channels', return_value=[task]):
+            instance._run()
+
+        instance.waitForAbort.assert_not_called()
 
     def test_tick_calls_service_update_when_interval_elapsed(self) -> None:
         """_tick() calls service_update() for channels whose interval has passed."""
@@ -162,11 +193,13 @@ class TestRetroService(unittest.TestCase):
         slow_cb.assert_not_called()
 
     def _make_channel_info(self, name: str, guid: str,
-                           service_interval: Any = None) -> Tuple[MagicMock, MagicMock]:
+                           service_interval: Any = None,
+                           has_iptv: bool = False) -> Tuple[MagicMock, MagicMock]:
         """Build a minimal ChannelInfo-like mock."""
         ci = MagicMock()
         ci.channelName = name
         ci.guid = guid
+        ci.has_iptv = has_iptv
         channel = MagicMock()
         channel.service_interval = service_interval
         ci.get_channel.return_value = channel
@@ -186,6 +219,41 @@ class TestRetroService(unittest.TestCase):
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0].interval, 60)
         self.assertEqual(tasks[0].channel_name, "TestCh")
+
+    def test_enroll_registers_iptv_only_channel(self) -> None:
+        """_enroll_channels() registers an iptv task for a channel with has_iptv=True."""
+        from resources.lib.service import RetroService, IPTV_INTERVAL_DEFAULT
+
+        ci, ch = self._make_channel_info("IptvCh", "guid-iptv",
+                                         service_interval=None, has_iptv=True)
+        ch.iptv_refresh_interval = IPTV_INTERVAL_DEFAULT
+
+        with patch('resources.lib.service.ChannelIndex') as mock_ci, \
+                patch('resources.lib.service.RetroService._iptv_active', return_value=True):
+            mock_ci.get_register.return_value.get_channels.return_value = [ci]
+            instance = RetroService()
+            tasks = instance._enroll_channels()
+
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0].interval, IPTV_INTERVAL_DEFAULT)
+        self.assertEqual(tasks[0].channel_name, "IptvCh")
+
+    def test_enroll_iptv_channel_uses_default_when_interval_is_none(self) -> None:
+        """_enroll_channels() falls back to IPTV_INTERVAL_DEFAULT when iptv_refresh_interval is None."""
+        from resources.lib.service import RetroService, IPTV_INTERVAL_DEFAULT
+
+        ci, ch = self._make_channel_info("IptvCh", "guid-iptv",
+                                         service_interval=None, has_iptv=True)
+        ch.iptv_refresh_interval = None
+
+        with patch('resources.lib.service.ChannelIndex') as mock_ci, \
+                patch('resources.lib.service.RetroService._iptv_active', return_value=True):
+            mock_ci.get_register.return_value.get_channels.return_value = [ci]
+            instance = RetroService()
+            tasks = instance._enroll_channels()
+
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0].interval, IPTV_INTERVAL_DEFAULT)
 
     def test_enroll_clamps_interval_above_max(self) -> None:
         """_enroll_channels() clamps intervals exceeding MAX_SERVICE_INTERVAL."""
@@ -289,6 +357,152 @@ class TestRetroService(unittest.TestCase):
             instance._tick([task])
 
 
+    # -- _write_channel_iptv_files ------------------------------------------
+
+    def test_write_channel_iptv_files_writes_streams_and_epg(self) -> None:
+        """_write_channel_iptv_files() calls write_playlist and write_epg when both are provided."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        channel_entry = MagicMock()
+        channel_entry.id = "test.ch"
+        channel = MagicMock()
+        streams = [{"id": "ch1", "name": "N", "logo": "", "group": "G", "stream": "plugin://..."}]
+        channel.create_iptv_streams.return_value = streams
+        channel.create_iptv_epg.return_value = {"ch1": []}
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('resources.lib.service.Config.profileDir', tmp), \
+                patch('resources.lib.service.ActionParser'), \
+                patch('resources.lib.service.IptvSimpleHelper.write_playlist') as mock_m3u, \
+                patch('resources.lib.service.IptvSimpleHelper.write_epg') as mock_epg:
+            instance._write_channel_iptv_files(channel_entry, channel)
+
+        mock_m3u.assert_called_once_with(streams, "test.ch")
+        mock_epg.assert_called_once()
+
+
+    def test_write_channel_iptv_files_skips_playlist_when_no_streams(self) -> None:
+        """_write_channel_iptv_files() skips write_playlist when create_iptv_streams returns empty."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        channel_entry = MagicMock()
+        channel = MagicMock()
+        channel.create_iptv_streams.return_value = []
+        channel.create_iptv_epg.return_value = None
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('resources.lib.service.Config.profileDir', tmp), \
+                patch('resources.lib.service.ActionParser'), \
+                patch('resources.lib.service.IptvSimpleHelper.write_playlist') as mock_m3u, \
+                patch('resources.lib.service.IptvSimpleHelper.write_epg') as mock_epg:
+            instance._write_channel_iptv_files(channel_entry, channel)
+
+        mock_m3u.assert_not_called()
+        mock_epg.assert_not_called()
+
+
+    def test_write_channel_iptv_files_skips_epg_when_none(self) -> None:
+        """_write_channel_iptv_files() writes playlist but skips epg when create_iptv_epg returns None."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        channel_entry = MagicMock()
+        channel_entry.id = "test.ch"
+        channel = MagicMock()
+        streams = [{"id": "ch1", "name": "N", "logo": "", "group": "G", "stream": "plugin://..."}]
+        channel.create_iptv_streams.return_value = streams
+        channel.create_iptv_epg.return_value = None
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('resources.lib.service.Config.profileDir', tmp), \
+                patch('resources.lib.service.ActionParser'), \
+                patch('resources.lib.service.IptvSimpleHelper.write_playlist') as mock_m3u, \
+                patch('resources.lib.service.IptvSimpleHelper.write_epg') as mock_epg:
+            instance._write_channel_iptv_files(channel_entry, channel)
+
+        mock_m3u.assert_called_once_with(streams, "test.ch")
+        mock_epg.assert_not_called()
+
+
+    def test_write_channel_iptv_files_returns_early_on_makedirs_failure(self) -> None:
+        """_write_channel_iptv_files() returns without writing when makedirs fails."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        channel_entry = MagicMock()
+        channel = MagicMock()
+
+        with patch('resources.lib.service.Config.profileDir', '/nonexistent_base_xyz'), \
+                patch('resources.lib.service.os.path.isdir', return_value=False), \
+                patch('resources.lib.service.os.makedirs', side_effect=OSError("no space")), \
+                patch('resources.lib.service.IptvSimpleHelper.write_playlist') as mock_m3u:
+            instance._write_channel_iptv_files(channel_entry, channel)
+
+        mock_m3u.assert_not_called()
+
+
+    # -- onNotification -----------------------------------------------------
+
+    def test_notification_wrong_method_is_ignored(self) -> None:
+        """onNotification() does nothing for non-OnAddonEnabled events."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        with patch('resources.lib.service.IptvSimpleHelper.setup_iptvsimple') as mock_setup:
+            instance.onNotification("sender", "System.OnAddonDisabled", '{"id":"pvr.iptvsimple"}')
+
+        mock_setup.assert_not_called()
+
+
+    def test_notification_empty_data_is_ignored(self) -> None:
+        """onNotification() does nothing when data is empty."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        with patch('resources.lib.service.IptvSimpleHelper.setup_iptvsimple') as mock_setup:
+            instance.onNotification("sender", "System.OnAddonEnabled", "")
+
+        mock_setup.assert_not_called()
+
+
+    def test_notification_pvr_iptvsimple_triggers_setup(self) -> None:
+        """onNotification() calls setup_iptvsimple() when pvr.iptvsimple is enabled."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        with patch('resources.lib.service.IptvSimpleHelper.setup_iptvsimple') as mock_setup, \
+                patch('resources.lib.service.RetroService._iptv_active', return_value=True):
+            instance.onNotification("sender", "System.OnAddonEnabled", '{"id":"pvr.iptvsimple"}')
+
+        mock_setup.assert_called_once_with()
+
+
+    def test_notification_iptv_manager_triggers_setup(self) -> None:
+        """onNotification() calls setup_iptvsimple() when service.iptv.manager is enabled."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        with patch('resources.lib.service.IptvSimpleHelper.setup_iptvsimple') as mock_setup, \
+                patch('resources.lib.service.RetroService._iptv_active', return_value=True):
+            instance.onNotification("sender", "System.OnAddonEnabled",
+                                    '{"id":"service.iptv.manager"}')
+
+        mock_setup.assert_called_once_with()
+
+
+    def test_notification_unrelated_addon_is_ignored(self) -> None:
+        """onNotification() does nothing when an unrelated addon is enabled."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        with patch('resources.lib.service.IptvSimpleHelper.setup_iptvsimple') as mock_setup:
+            instance.onNotification("sender", "System.OnAddonEnabled", '{"id":"other.addon"}')
+
+        mock_setup.assert_not_called()
+
+
 class TestChnClassServiceInterface(unittest.TestCase):
     """Service callback interface on the Channel base class."""
 
@@ -366,6 +580,62 @@ class TestChnClassServiceInterface(unittest.TestCase):
         instance._report_playback(tasks)
         callback.assert_called_once_with()
 
+    def test_run_skips_setup_iptvsimple_when_iptv_active_false(self) -> None:
+        """SUCCESS → setup_iptvsimple() not called when _iptv_active returns False."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        instance.waitForAbort = MagicMock(return_value=True)
+
+        with patch('resources.lib.service.RetroService._iptv_active', return_value=False), \
+                patch('resources.lib.service.IptvSimpleHelper') as mock_helper, \
+                patch.object(instance, '_enroll_channels', return_value=[]):
+            instance._run()
+
+        mock_helper.return_value.setup_iptvsimple.assert_not_called()
+
+    def test_enroll_skips_iptv_task_when_iptv_active_false(self) -> None:
+        """SUCCESS → IPTV task not enrolled when _iptv_active returns False."""
+        from resources.lib.service import RetroService
+
+        ci = MagicMock()
+        ci.channelName = "IptvCh"
+        ci.has_iptv = True
+        ch = MagicMock()
+        ch.service_interval = None
+        ci.get_channel.return_value = ch
+
+        with patch('resources.lib.service.RetroService._iptv_active', return_value=False), \
+                patch('resources.lib.service.ChannelIndex') as mock_ci:
+            mock_ci.get_register.return_value.get_channels.return_value = [ci]
+            tasks = RetroService()._enroll_channels()
+
+        self.assertEqual(len(tasks), 0)
+
+    def test_notification_pvr_iptvsimple_skips_setup_when_iptv_active_false(self) -> None:
+        """SUCCESS → setup_iptvsimple() not called for pvr.iptvsimple when _iptv_active is False."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        with patch('resources.lib.service.RetroService._iptv_active', return_value=False), \
+                patch('resources.lib.service.IptvSimpleHelper') as mock_helper:
+            instance.onNotification("sender", "System.OnAddonEnabled",
+                                    '{"id":"pvr.iptvsimple"}')
+
+        mock_helper.return_value.setup_iptvsimple.assert_not_called()
+
+    def test_notification_iptv_manager_skips_setup_when_iptv_active_false(self) -> None:
+        """SUCCESS → setup_iptvsimple() not called for service.iptv.manager when _iptv_active is False."""
+        from resources.lib.service import RetroService
+
+        instance = RetroService()
+        with patch('resources.lib.service.RetroService._iptv_active', return_value=False), \
+                patch('resources.lib.service.IptvSimpleHelper') as mock_helper:
+            instance.onNotification("sender", "System.OnAddonEnabled",
+                                    '{"id":"service.iptv.manager"}')
+
+        mock_helper.return_value.setup_iptvsimple.assert_not_called()
+
 
 class TestRetroServiceEnrollmentGate(unittest.TestCase):
     """Manifest gate deciding which channels _enroll_channels() instantiates at all."""
@@ -387,46 +657,64 @@ class TestRetroServiceEnrollmentGate(unittest.TestCase):
 
     @staticmethod
     def _make_channel_info(name: str, service_interval: Any = None,
+                           has_iptv: bool = False,
                            instance_interval: Any = None) -> MagicMock:
         """Build a ChannelInfo-like mock whose manifest fields drive the gate."""
 
         entry = MagicMock()
         entry.channelName = name
         entry.service_interval = service_interval
+        entry.has_iptv = has_iptv
         channel = MagicMock()
         channel.service_interval = (instance_interval if instance_interval is not None
                                     else service_interval)
+        channel.iptv_refresh_interval = None
         entry.get_channel.return_value = channel
         return entry
 
 
     @staticmethod
-    def _make_broken_channel_info(name: str, service_interval: Any = None) -> MagicMock:
+    def _make_broken_channel_info(name: str, service_interval: Any = None,
+                                  has_iptv: bool = False) -> MagicMock:
         """Build a ChannelInfo-like mock whose get_channel() fails and returns None."""
 
         entry = MagicMock()
         entry.channelName = name
         entry.service_interval = service_interval
+        entry.has_iptv = has_iptv
         entry.get_channel.return_value = None
         return entry
 
 
     @staticmethod
-    def _enroll(entries: List[MagicMock]) -> List["_ChannelTask"]:
+    def _enroll(entries: List[MagicMock], iptv_active: bool = False) -> List["_ChannelTask"]:
         """Run _enroll_channels() over *entries* with a stubbed ChannelIndex."""
 
         from resources.lib.service import RetroService
-        with patch('resources.lib.service.ChannelIndex') as mock_index:
+        with patch('resources.lib.service.ChannelIndex') as mock_index, \
+                patch('resources.lib.service.RetroService._iptv_active',
+                      return_value=iptv_active):
             mock_index.get_register.return_value.get_channels.return_value = entries
             return RetroService()._enroll_channels()
 
 
     def test_gate_skips_instantiation_when_channel_declares_no_service_work(self) -> None:
-        """SUCCESS → a channel without service_interval is never constructed."""
+        """SUCCESS → a channel without service_interval or iptv is never constructed."""
 
-        entry = self._make_channel_info("PlainCh", service_interval=None)
+        entry = self._make_channel_info("PlainCh", service_interval=None, has_iptv=False)
 
         tasks = self._enroll([entry])
+
+        entry.get_channel.assert_not_called()
+        self.assertEqual(tasks, [])
+
+
+    def test_gate_skips_instantiation_when_iptv_channel_but_iptv_inactive(self) -> None:
+        """SUCCESS → an iptv-only channel is not constructed while iptv is inactive."""
+
+        entry = self._make_channel_info("IptvCh", service_interval=None, has_iptv=True)
+
+        tasks = self._enroll([entry], iptv_active=False)
 
         entry.get_channel.assert_not_called()
         self.assertEqual(tasks, [])
@@ -445,17 +733,33 @@ class TestRetroServiceEnrollmentGate(unittest.TestCase):
         self.assertEqual(tasks[0].channel_name, "ServiceCh")
 
 
+    def test_gate_instantiates_iptv_only_channel_when_iptv_active(self) -> None:
+        """SUCCESS → has_iptv alone opts the channel into construction while iptv is active."""
+
+        from resources.lib.service import IPTV_INTERVAL_DEFAULT
+
+        entry = self._make_channel_info("IptvCh", service_interval=None, has_iptv=True)
+
+        tasks = self._enroll([entry], iptv_active=True)
+
+        entry.get_channel.assert_called_once()
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0].interval, IPTV_INTERVAL_DEFAULT)
+
+
     def test_gate_only_instantiates_the_opted_in_channels(self) -> None:
         """SUCCESS → only channels declaring service work are constructed from a mixed index."""
 
-        opted_out = self._make_channel_info("PlainCh", service_interval=None)
+        opted_out = self._make_channel_info("PlainCh", service_interval=None, has_iptv=False)
         service_ch = self._make_channel_info("ServiceCh", service_interval=90)
+        iptv_ch = self._make_channel_info("IptvCh", service_interval=None, has_iptv=True)
 
-        tasks = self._enroll([opted_out, service_ch])
+        tasks = self._enroll([opted_out, service_ch, iptv_ch], iptv_active=True)
 
         opted_out.get_channel.assert_not_called()
         service_ch.get_channel.assert_called_once()
-        self.assertEqual([t.channel_name for t in tasks], ["ServiceCh"])
+        iptv_ch.get_channel.assert_called_once()
+        self.assertEqual([t.channel_name for t in tasks], ["ServiceCh", "IptvCh"])
 
 
     def test_gate_uses_the_manifest_value_not_the_instance_value(self) -> None:

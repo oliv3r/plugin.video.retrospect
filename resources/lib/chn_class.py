@@ -59,6 +59,9 @@ class Channel:
     is_service: bool = False
     """ True when this channel was instantiated by the background service (no user present). """
 
+    iptv_refresh_interval = None  # type: Optional[int]
+    """Override the IPTV file refresh cadence in seconds; ``None`` uses the service default."""
+
     def __init__(self, channel_info):
         """ Initialisation of the class.
 
