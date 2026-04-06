@@ -1439,3 +1439,7 @@ msgstr ""
 msgctxt "#30643"
 msgid "Additional offset (seconds)"
 msgstr ""
+
+msgctxt "#30644"
+msgid "Report playback progress online to the service provider"
+msgstr ""

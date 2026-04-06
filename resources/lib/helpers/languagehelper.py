@@ -197,7 +197,7 @@ class LanguageHelper(object):
     UnauthorizedStream = 30639
     ChannelUnavailable = 30640
     ContentNotPlayable = 30641
-    # 30642 and 30643 taken by channel settings.
+    # 30642, 30643 and 30644 taken by channel settings.
 
     Today = 30551
     Yesterday = 30552
