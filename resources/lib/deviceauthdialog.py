@@ -252,7 +252,7 @@ class DeviceAuthDialog:
         """
         Close the dialog and record an explicit result.
 
-        :param result: Result; see the ``result`` property for valid values.
+        :param result: Terminal result; see the ``result`` property.
         """
 
         self._poll_result = result
