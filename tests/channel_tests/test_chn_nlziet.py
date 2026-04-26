@@ -1385,6 +1385,76 @@ class TestNlzietChannelUnit(ChannelTest):
         self.assertEqual(result, ("null", []))
 
 
+    # -- _get_server_time --------------------------------------------------
+
+    def test_get_server_time_error_returns_local_time(self):
+        """_get_server_time() returns local time.time() when the API call fails."""
+
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
+                patch("time.time", return_value=1234567890.0):
+            UriHandler.instance().status = UriStatus(
+                code=503, url=None, error=True, reason="Unavailable")
+            result = self.channel._get_server_time()
+        self.assertEqual(result, 1234567890.0)
+
+
+    def test_get_server_time_valid_returns_server_timestamp(self):
+        """_get_server_time() returns the server timestamp when within drift tolerance."""
+
+        import chn_nlziet
+        now = 1700000000.0
+        server_ms = int(now * 1000 + 10000)  # 10 seconds ahead of local clock
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=str(server_ms)), \
+                patch("time.time", return_value=now):
+            UriHandler.instance().status = UriStatus(
+                code=200, url=None, error=False, reason="OK")
+            result = self.channel._get_server_time()
+        self.assertAlmostEqual(result, server_ms / 1000.0, delta=0.01)
+
+
+    def test_get_server_time_drifted_returns_local_time(self):
+        """_get_server_time() falls back to local time when server clock drifts too far."""
+
+        import chn_nlziet
+        now = 1700000000.0
+        drift = float(chn_nlziet.EPG_MAX_SERVER_TIME_DRIFT + 60)  # 6 minutes = 360s ahead
+        server_ms = int((now + drift) * 1000)
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=str(server_ms)), \
+                patch("time.time", return_value=now):
+            UriHandler.instance().status = UriStatus(
+                code=200, url=None, error=False, reason="OK")
+            result = self.channel._get_server_time()
+        self.assertEqual(result, now)
+
+
+    def test_get_server_time_empty_response_returns_local_time(self):
+        """_get_server_time() returns local time when server response is empty."""
+
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
+                patch("time.time", return_value=1234567890.0):
+            UriHandler.instance().status = UriStatus(
+                code=200, url=None, error=False, reason="OK")
+            result = self.channel._get_server_time()
+        self.assertEqual(result, 1234567890.0)
+
+    # -- create_iptv_epg ---------------------------------------------------
+
+    def test_create_iptv_epg_queries_the_default_day_range(self) -> None:
+        """SUCCESS → a logged-on EPG build requests every day of the default range."""
+
+        import chn_nlziet
+        with patch.object(type(self.channel), "loggedOn",
+                          new_callable=PropertyMock, return_value=True), \
+                patch.object(chn_nlziet.Channel, "_get_server_time", return_value=time.time()), \
+                patch("resources.lib.urihandler.UriHandler.open",
+                      return_value='{"data": []}') as mock_open:
+            epg = self.channel.create_iptv_epg()
+
+        self.assertEqual(epg, {})
+        self.assertEqual(mock_open.call_count,
+                         chn_nlziet.EPG_DEFAULT_PAST_DAYS + chn_nlziet.EPG_DEFAULT_FUTURE_DAYS + 1)
+
+
     def test_report_stream_errors_formats_the_stream_limit(self) -> None:
         """SUCCESS → MaximumStreamsReached shows the limit from the error data."""
 
@@ -1721,6 +1791,14 @@ class TestNlzietAbortHandling(ChannelTest):
         })
 
 
+    @staticmethod
+    def _expected_epg_days() -> int:
+        """Number of day requests a complete EPG build performs."""
+
+        import chn_nlziet
+        return chn_nlziet.EPG_DEFAULT_PAST_DAYS + chn_nlziet.EPG_DEFAULT_FUTURE_DAYS + 1
+
+
     # -- _abort_requested ---------------------------------------------------
 
     def test_abort_requested_creates_the_monitor_only_once(self) -> None:
@@ -1749,6 +1827,56 @@ class TestNlzietAbortHandling(ChannelTest):
 
         mock_monitor_class.assert_not_called()
         monitor.abortRequested.assert_called_once_with()
+
+
+    # -- create_iptv_epg ----------------------------------------------------
+
+    def test_create_iptv_epg_makes_no_day_requests_when_aborted(self) -> None:
+        """SUCCESS → an aborted EPG build requests no days and returns no entries."""
+
+        import chn_nlziet
+        with patch.object(type(self.channel), "loggedOn",
+                          new_callable=PropertyMock, return_value=True), \
+                patch.object(chn_nlziet.Channel, "_get_server_time", return_value=time.time()), \
+                patch("chn_nlziet._abort_requested", return_value=True), \
+                patch("resources.lib.urihandler.UriHandler.open") as mock_open:
+            epg = self.channel.create_iptv_epg()
+
+        self.assertEqual(epg, {})
+        mock_open.assert_not_called()
+
+
+    def test_create_iptv_epg_queries_every_day_when_not_aborted(self) -> None:
+        """SUCCESS → a normal EPG build requests one day per configured EPG day."""
+
+        import chn_nlziet
+        with patch.object(type(self.channel), "loggedOn",
+                          new_callable=PropertyMock, return_value=True), \
+                patch.object(chn_nlziet.Channel, "_get_server_time", return_value=time.time()), \
+                patch("chn_nlziet._abort_requested", return_value=False), \
+                patch("resources.lib.urihandler.UriHandler.open",
+                      return_value='{"data": []}') as mock_open:
+            epg = self.channel.create_iptv_epg()
+
+        self.assertEqual(epg, {})
+        self.assertEqual(mock_open.call_count, self._expected_epg_days())
+
+
+    def test_create_iptv_epg_returns_the_days_collected_before_the_abort(self) -> None:
+        """SUCCESS → a mid-build abort stops the day loop and returns partial results."""
+
+        import chn_nlziet
+        aborts = [False, False, True]
+        with patch.object(type(self.channel), "loggedOn",
+                          new_callable=PropertyMock, return_value=True), \
+                patch.object(chn_nlziet.Channel, "_get_server_time", return_value=time.time()), \
+                patch("chn_nlziet._abort_requested", side_effect=aborts), \
+                patch("resources.lib.urihandler.UriHandler.open",
+                      return_value='{"data": []}') as mock_open:
+            epg = self.channel.create_iptv_epg()
+
+        self.assertEqual(epg, {})
+        self.assertEqual(mock_open.call_count, 2)
 
 
     # -- _prefetch_live_details ---------------------------------------------
