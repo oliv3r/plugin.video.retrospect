@@ -1455,6 +1455,74 @@ class TestNlzietChannelUnit(ChannelTest):
                          chn_nlziet.EPG_DEFAULT_PAST_DAYS + chn_nlziet.EPG_DEFAULT_FUTURE_DAYS + 1)
 
 
+    # -- Up Next -----------------------------------------------------------
+
+    @staticmethod
+    def _upnext_result_set(next_program: Optional[Dict[str, Any]] = None,
+                           logo: str = "") -> Dict[str, Any]:
+        """Build a live EPG entry with a current and, optionally, a next programme."""
+
+        locations = [{"content": {"assetId": "a1", "title": "Current Show"}}]
+        if next_program is not None:
+            locations.append({"content": next_program})
+        return {
+            "channel": {"content": {"id": "npo1", "title": "NPO 1",
+                                    "logo": {"normalUrl": logo}}},
+            "programLocations": locations,
+        }
+
+
+    def test_create_live_channel_item_stores_upnext_item_from_next_program(self) -> None:
+        """SUCCESS → the next programme is stored as upnext_item in metaData."""
+
+        result_set = self._upnext_result_set({"title": "Next Show"})
+        item = self.channel.create_live_channel_item(result_set)
+        self.assertIn("upnext_item", item.metaData)
+        self.assertEqual(item.metaData["upnext_item"].tv_show_title, "Next Show")
+
+
+    def test_create_live_channel_item_no_next_program_omits_upnext_item(self) -> None:
+        """SUCCESS → a single programme location leaves upnext_item absent."""
+
+        item = self.channel.create_live_channel_item(self._upnext_result_set())
+        self.assertNotIn("upnext_item", item.metaData)
+
+
+    def test_create_live_channel_item_upnext_item_plays_the_live_channel(self) -> None:
+        """SUCCESS → upnext_item plays the same live channel URL as the current item."""
+
+        item = self.channel.create_live_channel_item(
+            self._upnext_result_set({"title": "Next Show"}))
+        self.assertEqual(item.metaData["upnext_item"].url, item.url)
+
+
+    def test_create_live_channel_item_upnext_item_uses_next_program_art(self) -> None:
+        """SUCCESS → upnext_item fanart comes from the next programme image."""
+
+        item = self.channel.create_live_channel_item(self._upnext_result_set(
+            {"title": "Next Show", "image": {"landscapeUrl": "https://example.com/next.jpg"}}))
+        self.assertEqual(item.metaData["upnext_item"].fanart, "https://example.com/next.jpg")
+
+
+    def test_create_live_channel_item_upnext_item_falls_back_to_channel_logo(self) -> None:
+        """SUCCESS → upnext_item fanart falls back to the channel logo without an image."""
+
+        item = self.channel.create_live_channel_item(self._upnext_result_set(
+            {"title": "Next Show", "image": {}}, logo="https://example.com/logo.png"))
+        self.assertEqual(item.metaData["upnext_item"].fanart, "https://example.com/logo.png")
+
+
+    def test_create_live_channel_item_upnext_item_has_stream_props(self) -> None:
+        """SUCCESS → upnext_item is DRM protected, incomplete and carries request headers."""
+
+        item = self.channel.create_live_channel_item(
+            self._upnext_result_set({"title": "Next Show"}))
+        next_item = item.metaData["upnext_item"]
+        self.assertTrue(next_item.isDrmProtected)
+        self.assertFalse(next_item.complete)
+        self.assertTrue(next_item.HttpHeaders)
+
+
     def test_report_stream_errors_formats_the_stream_limit(self) -> None:
         """SUCCESS → MaximumStreamsReached shows the limit from the error data."""
 
