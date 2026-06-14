@@ -1523,6 +1523,114 @@ class TestNlzietChannelUnit(ChannelTest):
         self.assertTrue(next_item.HttpHeaders)
 
 
+    # -- Catchup / watch-ahead ---------------------------------------------
+
+    _REPLAY_CHANNEL: Dict[str, Any] = {"content": {"id": "npo1", "title": "NPO 1",
+                                                   "logo": {"normalUrl": ""}}}
+
+
+    def test_create_replay_item_builds_an_epg_handshake_url(self) -> None:
+        """SUCCESS → the replay item plays the EPG-context handshake for its content id."""
+
+        item = self.channel._create_replay_item(
+            "cid-1", self._REPLAY_CHANNEL, {"title": "Show", "assetId": "asset-1"})
+        self.assertIn("context=Epg", item.url)
+        self.assertIn("channel=npo1", item.url)
+        self.assertIn("id=cid-1", item.url)
+        self.assertIn("preferredAssetId=asset-1", item.url)
+
+
+    def test_create_replay_item_needs_a_content_id_and_channel(self) -> None:
+        """SUCCESS → a missing content id, channel or channel id yields no item."""
+
+        program = {"title": "Show"}
+        self.assertIsNone(self.channel._create_replay_item("", self._REPLAY_CHANNEL, program))
+        self.assertIsNone(self.channel._create_replay_item("cid-1", None, program))
+        self.assertIsNone(self.channel._create_replay_item("cid-1", {"content": {}}, program))
+
+
+    def _build_replay_epg(self, program: Dict[str, Any], now_ts: float) -> Dict[str, Any]:
+        """Build the EPG for a single programme with a stubbed parameter parser."""
+
+        import chn_nlziet
+        day = json.dumps({"data": [{"channel": self._REPLAY_CHANNEL,
+                                    "programLocations": [{"content": program}]}]})
+        parser = MagicMock()
+        parser.create_action_url.return_value = "plugin://replay"
+        with patch.object(type(self.channel), "loggedOn",
+                          new_callable=PropertyMock, return_value=True), \
+                patch.object(chn_nlziet.Channel, "_get_server_time", return_value=now_ts), \
+                patch("chn_nlziet._abort_requested", return_value=False), \
+                patch("resources.lib.urihandler.UriHandler.open", return_value=day):
+            return self.channel.create_iptv_epg(parser)
+
+
+    def test_create_iptv_epg_adds_a_stream_to_an_aired_replayable_programme(self) -> None:
+        """SUCCESS → an aired programme that allows replay gets a catchup stream."""
+
+        epg = self._build_replay_epg(
+            {"title": "Show", "contentItemId": "cid-1", "isReplayAllowed": True,
+             "startAt": "2026-01-01T20:00:00+00:00", "endAt": "2026-01-01T21:00:00+00:00"},
+            now_ts=1767301200.0)  # 2026-01-01T21:00:00Z
+        self.assertTrue(epg["npo1"])
+        self.assertTrue(all(e.get("stream") == "plugin://replay" for e in epg["npo1"]))
+
+
+    def test_create_iptv_epg_adds_no_stream_without_replay_rights(self) -> None:
+        """SUCCESS → an aired programme without replay rights gets no stream."""
+
+        epg = self._build_replay_epg(
+            {"title": "Show", "contentItemId": "cid-1", "isReplayAllowed": False,
+             "startAt": "2026-01-01T20:00:00+00:00", "endAt": "2026-01-01T21:00:00+00:00"},
+            now_ts=1767301200.0)
+        self.assertTrue(epg["npo1"])
+        self.assertTrue(all("stream" not in e for e in epg["npo1"]))
+
+
+    def test_create_iptv_epg_adds_no_replay_stream_while_airing(self) -> None:
+        """SUCCESS → a programme that has not ended yet gets no catchup stream."""
+
+        epg = self._build_replay_epg(
+            {"title": "Show", "contentItemId": "cid-1", "isReplayAllowed": True,
+             "startAt": "2026-01-01T20:00:00+00:00", "endAt": "2026-01-01T21:00:00+00:00"},
+            now_ts=1767299400.0)  # 2026-01-01T20:30:00Z
+        self.assertTrue(epg["npo1"])
+        self.assertTrue(all("stream" not in e for e in epg["npo1"]))
+
+
+    def test_create_iptv_epg_adds_a_stream_to_a_future_watch_ahead_programme(self) -> None:
+        """SUCCESS → a future programme tagged WatchInAdvance gets a watch-ahead stream."""
+
+        epg = self._build_replay_epg(
+            {"title": "Show", "contentItemId": "cid-1", "tags": ["WatchInAdvance"],
+             "startAt": "2026-01-01T20:00:00+00:00", "endAt": "2026-01-01T21:00:00+00:00"},
+            now_ts=1767294000.0)  # 2026-01-01T19:00:00Z
+        self.assertTrue(epg["npo1"])
+        self.assertTrue(all(e.get("stream") == "plugin://replay" for e in epg["npo1"]))
+
+
+    def test_update_replay_item_completes_with_a_stream(self) -> None:
+        """SUCCESS → a resolved handshake completes the replay item with one stream."""
+
+        item = self.channel._create_replay_item("cid-1", self._REPLAY_CHANNEL, {"title": "Show"})
+        stream = MagicMock()
+        with patch.object(self.channel, "_configure_drm_stream",
+                          return_value=stream) as mock_configure:
+            result = self.channel.update_replay_item(item)
+        mock_configure.assert_called_once_with(item.url)
+        self.assertTrue(result.complete)
+        self.assertEqual(result.streams, [stream])
+
+
+    def test_update_replay_item_stays_incomplete_without_a_stream(self) -> None:
+        """SUCCESS → a failed handshake leaves the replay item incomplete."""
+
+        item = self.channel._create_replay_item("cid-1", self._REPLAY_CHANNEL, {"title": "Show"})
+        with patch.object(self.channel, "_configure_drm_stream", return_value=None):
+            result = self.channel.update_replay_item(item)
+        self.assertFalse(result.complete)
+
+
     def test_report_stream_errors_formats_the_stream_limit(self) -> None:
         """SUCCESS → MaximumStreamsReached shows the limit from the error data."""
 
