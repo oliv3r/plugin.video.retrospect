@@ -92,6 +92,8 @@ class LanguageHelper(object):
     ContinueWatching = 30376
     Series = 30379
     PastDays = 30380
+    OldestEpisode = 30381
+    MostRecentEpisode = 30382
 
     ChannelSelection = 30507
     ShortCutName = 30512

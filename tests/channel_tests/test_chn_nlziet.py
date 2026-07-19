@@ -16,6 +16,8 @@ if not hasattr(_xbmcgui, "WindowXMLDialog"):
     _xbmcgui.WindowXMLDialog = _FakeWindowXMLDialog  # type: ignore[attr-defined]
     sys.modules["xbmcgui"].WindowXMLDialog = _FakeWindowXMLDialog  # type: ignore[attr-defined]
 
+from resources.lib import mediatype
+from resources.lib.mediaitem import FolderItem, MediaItem
 from resources.lib.urihandler import UriHandler, UriStatus
 from resources.lib.authentication.nlziethandler import DEVICE_FLOW_USER_AGENT
 from .channeltest import ChannelTest
@@ -74,14 +76,61 @@ class TestNlzietChannel(ChannelTest):
         self.assertEqual(items, [])
 
 
-    def test_initial_folder_items_returns_live_tv_folder_when_logged_on(self) -> None:
-        """SUCCESS → returns one isLive FolderItem for Live TV."""
+    def test_initial_folder_items_returns_search_only_when_placement_fetch_fails(self) -> None:
+        """SUCCESS → returns just Search when placement fetch fails; no fabricated Live TV item."""
 
         with patch.object(type(self.channel), "loggedOn",
-                          new_callable=PropertyMock, return_value=True):
+                          new_callable=PropertyMock, return_value=True), \
+                patch("resources.lib.urihandler.UriHandler.open", return_value=""):
             _, items = self.channel.get_initial_folder_items("")
         self.assertEqual(len(items), 1)
-        self.assertTrue(items[0].isLive)
+        self.assertIn("search", items[0].url.lower())
+
+
+    def test_initial_folder_items_includes_placement_rows(self) -> None:
+        """SUCCESS → placement components are turned into On Demand folders."""
+
+        placement_response = json.dumps({"components": [
+            {"type": "ItemTileList", "title": "Trending",
+             "url": "https://api.nlziet.nl/v9/recommend/with?contextName=trending"},
+        ]})
+        with patch.object(type(self.channel), "loggedOn",
+                          new_callable=PropertyMock, return_value=True), \
+                patch("resources.lib.urihandler.UriHandler.open",
+                      return_value=placement_response):
+            _, items = self.channel.get_initial_folder_items("")
+        titles = [i.name for i in items]
+        self.assertIn("Trending", titles)
+
+
+    def test_initial_folder_items_uses_placement_live_row_without_duplicate(self) -> None:
+        """SUCCESS → placement-provided live row is used instead of the hardcoded fallback."""
+
+        placement_response = json.dumps({"components": [
+            {"type": "PersonalizedProgramLocationsLive",
+             "parameters": {"title": "Nu op tv",
+                             "url": "https://api.nlziet.nl/v9/epg/programlocations/live"}},
+        ]})
+        with patch.object(type(self.channel), "loggedOn",
+                          new_callable=PropertyMock, return_value=True), \
+                patch("resources.lib.urihandler.UriHandler.open",
+                      return_value=placement_response):
+            _, items = self.channel.get_initial_folder_items("")
+        live_items = [i for i in items if getattr(i, "isLive", False)]
+        self.assertEqual(len(live_items), 1)
+        self.assertEqual(live_items[0].name, "Nu op tv")
+
+
+    def test_placement_only_the_live_row_is_not_cached(self) -> None:
+        """SUCCESS → Kodi may cache every placement row except the live one."""
+
+        live = self.channel._create_placement_item({
+            "type": "PersonalizedProgramLocationsLive", "title": "Nu op tv",
+            "url": "/v9/epg/programlocations/live"})
+        other = self.channel._create_placement_item({
+            "type": "ItemTileList", "title": "Trending", "url": "/v9/recommend/filtered"})
+        self.assertFalse(live.cacheToDisc)
+        self.assertTrue(other.cacheToDisc)
 
 
     def test_service_interval_default(self) -> None:
@@ -1671,6 +1720,1039 @@ class TestNlzietChannelUnit(ChannelTest):
                 patch("resources.lib.xbmcwrapper.XbmcWrapper.show_dialog"):
             self.channel._report_stream_errors("NPO 1", errors)
 
+    # -- create_vod_item -----------------------------------------------
+
+    def test_create_vod_item_series(self) -> None:
+        """SUCCESS → items without a type field become series FolderItems."""
+
+        result_set = {"content": {
+            "id": "abc123", "title": "Test Series",
+            "image": {"portraitUrl": "https://x/p.jpg", "landscapeUrl": "https://x/l.jpg"},
+            "logo": {"normalUrl": "https://x/logo.png"},
+            "tags": [],
+        }}
+        item = self.channel.create_vod_item(result_set)
+        self.assertIsInstance(item, FolderItem)
+        self.assertIn("/v8/series/abc123", item.url)
+        self.assertEqual(item.name, "Test Series")
+
+
+    def test_create_vod_item_movie(self) -> None:
+        """SUCCESS → items tagged 'Movie' become playable MediaItems."""
+
+        result_set = {"content": {
+            "id": "mov456", "title": "Test Movie", "type": "Epg",
+            "description": "A great movie.",
+            "formattedDuration": "2u 10m",
+            "tags": ["Movie"],
+            "image": {"portraitUrl": None, "landscapeUrl": "https://x/thumb.jpg"},
+            "logo": {"normalUrl": "https://x/logo.png"},
+            "contentProvider": "Rtl",
+            "broadcastedAt": "2026-02-13T20:27:18+01:00",
+            "availableUntil": "2026-02-22T00:05:37+01:00",
+            "formattedAvailabilityWindow": "Nog 1 dag beschikbaar",
+            "isAvailable": True,
+        }}
+        item = self.channel.create_vod_item(result_set)
+        self.assertIsInstance(item, MediaItem)
+        self.assertEqual(item.media_type, mediatype.MOVIE)
+        self.assertIn("/v9/stream/handshake", item.url)
+        self.assertIn("context=OnDemand", item.url)
+        self.assertIn("id=mov456", item.url)
+        self.assertTrue(item.isGeoLocked)
+        self.assertIn("A great movie.", item.description)
+        self.assertIn("Nog 1 dag beschikbaar", item.description)
+        self.assertEqual(item.thumb, "https://x/thumb.jpg")
+        self.assertEqual(item.icon, "https://x/logo.png")
+
+
+    def test_create_vod_item_episode(self) -> None:
+        """SUCCESS → 'Vod' items without the Movie tag become episode MediaItems."""
+
+        result_set = {"content": {
+            "id": "ep789", "title": "Test Show", "type": "Vod",
+            "subtitle": "Afl. 22", "tags": ["NewEpisode"],
+            "image": {}, "logo": {}, "isAvailable": True,
+        }}
+        item = self.channel.create_vod_item(result_set)
+        self.assertIsInstance(item, MediaItem)
+        self.assertEqual(item.media_type, mediatype.EPISODE)
+
+
+    def test_create_vod_item_unavailable_skipped(self) -> None:
+        """SUCCESS → isAvailable=False returns None."""
+
+        result_set = {"content": {
+            "id": "gone", "title": "Gone Movie", "type": "Vod",
+            "tags": [], "isAvailable": False, "image": {}, "logo": {},
+        }}
+        self.assertIsNone(self.channel.create_vod_item(result_set))
+
+
+    def test_create_vod_item_empty_content(self) -> None:
+        """SUCCESS → empty/missing content returns None."""
+
+        self.assertIsNone(self.channel.create_vod_item({"content": {}}))
+        self.assertIsNone(self.channel.create_vod_item({}))
+
+
+    def test_create_vod_item_episode_numbering(self) -> None:
+        """SUCCESS → formattedEpisodeNumbering sets season/episode as ints."""
+
+        result_set = {"content": {
+            "id": "ep-num", "title": "Some Show", "type": "Vod", "tags": [],
+            "formattedEpisodeNumbering": "S02:A05",
+            "image": {}, "logo": {}, "isAvailable": True,
+        }}
+        item = self.channel.create_vod_item(result_set)
+        self.assertEqual(item.season, 2)
+        self.assertEqual(item.episode, 5)
+
+
+    def test_create_vod_item_null_numbering(self) -> None:
+        """SUCCESS → a null formattedEpisodeNumbering does not raise."""
+
+        result_set = {"content": {
+            "id": "null-num", "title": "Null Numbering", "type": "Vod", "tags": [],
+            "formattedEpisodeNumbering": None, "image": {}, "logo": {}, "isAvailable": True,
+        }}
+        self.assertIsNotNone(self.channel.create_vod_item(result_set))
+
+    # -- _vod_handshake_url -------------------------------------------------
+
+    def test_vod_handshake_url_includes_player_name(self) -> None:
+        """SUCCESS → the VOD handshake URL carries a playerName param.
+
+        The NLZIET API rejects ``/v9/stream/handshake?context=OnDemand``
+        requests with a 400 "PlayerName field is required" error when this
+        is missing — it was already appended for the two live-handshake
+        URL builders but omitted here, breaking all VOD playback.
+        """
+
+        url = self.channel._vod_handshake_url("abc123")
+        self.assertIn("playerName=", url)
+        self.assertIn(f"playerName={self.channel._player_name}", url)
+
+    # -- create_episode_item ---------------------------------------------
+
+    def test_create_episode_item(self) -> None:
+        """SUCCESS → season/episode parsed from formattedEpisodeNumbering."""
+
+        result_set = {"content": {
+            "id": "epid", "title": "Episode Title", "subtitle": "Afl. 3",
+            "formattedEpisodeNumbering": "S01:A03", "formattedDuration": "45m",
+            "description": "Episode plot.",
+            "image": {"portraitUrl": None, "landscapeUrl": "https://x/ep.jpg"},
+            "logo": {"normalUrl": None}, "isAvailable": True,
+        }}
+        item = self.channel.create_episode_item(result_set)
+        self.assertIsInstance(item, MediaItem)
+        self.assertFalse(item.has_info_label(MediaItem.LabelEpisode))
+        self.assertTrue(item.isDrmProtected)
+
+
+    def test_create_episode_item_no_numbering(self) -> None:
+        """SUCCESS → episodes without formattedEpisodeNumbering still work."""
+
+        result_set = {"content": {
+            "id": "epid2", "title": "Unnamed Episode", "image": {}, "logo": {}, "isAvailable": True,
+        }}
+        item = self.channel.create_episode_item(result_set)
+        self.assertEqual(item.name, "Unnamed Episode")
+
+
+    def test_create_episode_item_stores_subtitle_verbatim(self) -> None:
+        """SUCCESS → subtitle is cached as-is for dedup/display; not parsed for numbering."""
+
+        result_set = {"content": {
+            "id": "ep-sub", "title": "Patience", "subtitle": "S1:A6 Pandora's box",
+            "image": {}, "logo": {},
+        }}
+        item = self.channel.create_episode_item(result_set)
+        self.assertFalse(item.has_info_label(MediaItem.LabelEpisode))
+        self.assertEqual(item.metaData.get("nlziet:subtitle"), "S1:A6 Pandora's box")
+
+
+    def test_create_episode_item_dontgroup(self) -> None:
+        """SUCCESS → episode items have dontGroup set to preserve API order."""
+
+        result_set = {"content": {
+            "id": "ep-dg", "title": "Show", "subtitle": "Sub", "image": {}, "logo": {},
+        }}
+        item = self.channel.create_episode_item(result_set)
+        self.assertTrue(item.dontGroup)
+
+
+    def test_create_episode_item_tv_show_title(self) -> None:
+        """SUCCESS → episode items inherit tv_show_title from _current_series_title."""
+
+        self.channel._current_series_title = "My Series"
+        result_set = {"content": {"id": "ep-tvt", "title": "An Episode", "image": {}, "logo": {}}}
+        item = self.channel.create_episode_item(result_set)
+        self.assertEqual(item.tv_show_title, "My Series")
+
+
+    def test_create_episode_item_no_series_title(self) -> None:
+        """SUCCESS → episode items work without a cached series title."""
+
+        self.channel._current_series_title = ""
+        result_set = {"content": {"id": "ep-nst", "title": "An Episode", "image": {}, "logo": {}}}
+        item = self.channel.create_episode_item(result_set)
+        self.assertFalse(item.tv_show_title)
+
+
+    def test_create_episode_item_empty_content(self) -> None:
+        """SUCCESS → empty/missing content returns None."""
+
+        self.assertIsNone(self.channel.create_episode_item({"content": {}}))
+        self.assertIsNone(self.channel.create_episode_item({}))
+
+    # -- _normalize_episode_sequence / _postprocess_series_episodes --------
+
+    @staticmethod
+    def _unnumbered_episode(name: str = "Unnumbered") -> MediaItem:
+        return MediaItem(name, f"https://x/{name}", media_type=mediatype.EPISODE)
+
+    def test_normalize_episode_sequence_numbers_by_array_position(self) -> None:
+        """SUCCESS → episodes are numbered 1..N purely by their position in the list.
+
+        No episode text is consulted at all — only array order and the
+        real season number cached from the season folder.
+        """
+
+        self.channel._current_season_number = 6
+        items = [self._unnumbered_episode("Afl. 4"), self._unnumbered_episode("Afl. 3"),
+                 self._unnumbered_episode("Afl. 2"), self._unnumbered_episode("Afl. 1")]
+        result = self.channel._normalize_episode_sequence("", items)
+        self.assertEqual([i.season for i in result], [6, 6, 6, 6])
+        self.assertEqual([i.episode for i in result], [1, 2, 3, 4])
+
+    def test_normalize_episode_sequence_numbers_in_reversed_api_order(self) -> None:
+        """SUCCESS → the last episode in the API list becomes episode 1."""
+
+        items = [self._unnumbered_episode("Afl. 2"), self._unnumbered_episode("Afl. 1")]
+        result = self.channel._normalize_episode_sequence("", items)
+        self.assertEqual([(i.name, i.episode) for i in result], [("Afl. 1", 1), ("Afl. 2", 2)])
+
+    def test_postprocess_series_episodes_keeps_an_oldest_first_list(self) -> None:
+        """SUCCESS → a series listed oldest-first is numbered in API order."""
+
+        items = [
+            self.channel.create_episode_item({"content": {
+                "id": f"ep{idx}", "title": f"Episode {idx}",
+                "broadcastAt": f"2024-0{idx}-01T00:00:00+01:00"}})
+            for idx in (1, 2, 3)]
+        result = self.channel._postprocess_series_episodes("", items)
+        self.assertEqual([(i.name, i.episode) for i in result],
+                         [("Episode 1", 1), ("Episode 2", 2), ("Episode 3", 3)])
+
+    def test_normalize_episode_sequence_defaults_season_one(self) -> None:
+        """SUCCESS → falls back to season 1 when no season number is cached."""
+
+        items = [self._unnumbered_episode("A"), self._unnumbered_episode("B")]
+        result = self.channel._normalize_episode_sequence("", items)
+        self.assertEqual([i.season for i in result], [1, 1])
+        self.assertEqual([i.episode for i in result], [1, 2])
+
+    def test_normalize_episode_sequence_ignores_preexisting_numbering(self) -> None:
+        """SUCCESS → any season/episode info already on an item is overridden by position.
+
+        Trusting per-item text (even if some already parsed "correctly")
+        would reintroduce the exact inconsistency bug this design avoids —
+        position is the single source of truth for the whole list.
+        """
+
+        e1 = self._unnumbered_episode("E1")
+        e1.set_season_info(9, 99)
+        items = [e1, self._unnumbered_episode("E2")]
+        result = self.channel._normalize_episode_sequence("", items)
+        self.assertEqual([i.season for i in result], [1, 1])
+        self.assertEqual([i.episode for i in result], [1, 2])
+
+    def test_normalize_episode_sequence_empty_list_noop(self) -> None:
+        """SUCCESS → an empty item list is returned unchanged."""
+
+        self.assertEqual(self.channel._normalize_episode_sequence("", []), [])
+
+    def test_normalize_episode_sequence_single_episode(self) -> None:
+        """SUCCESS → a single episode is numbered 1."""
+
+        items = [self._unnumbered_episode()]
+        result = self.channel._normalize_episode_sequence("", items)
+        self.assertEqual(result[0].episode, 1)
+
+    def test_postprocess_series_episodes_real_luizenmoeder_har_data(self) -> None:
+        """SUCCESS → real "De luizenmoeder" S1 HAR data ends up in exact API order.
+
+        Captured from the live API: 9 of 10 episodes carry a "S1:A<n>"
+        subtitle prefix, the A2 entry a bare "Afl. 2" placeholder — two
+        different, inconsistent formats for the very same series. None of
+        that text is parsed any more; only the array order matters, and
+        that order (A10..A1, one clean descending run) is reproduced
+        exactly via positional numbering.
+        """
+
+        raw_subtitles = [
+            "S1:A10 Special", "S1:A9 Send in the clowns", "S1:A8 Kanjertraining",
+            "S1:A7 Een helder licht", "S1:A6 Lentekriebels", "S1:A5 Winterklaas",
+            "S1:A4 Laat ze maar glanzen", "S1:A3 Er zijn er twee jarig, hoera hoera",
+            "Afl. 2", "S1:A1 Het zijn altijd de nieuwkomers",
+        ]
+        items = []
+        for idx, subtitle in enumerate(raw_subtitles):
+            result_set = {"content": {
+                "id": f"ep{idx}", "title": "De luizenmoeder", "subtitle": subtitle,
+                "image": {}, "logo": {},
+            }}
+            items.append(self.channel.create_episode_item(result_set))
+
+        result = self.channel._postprocess_series_episodes("", items)
+        # Positional, 1-based, in API order — not the real "A10..A1" numbers.
+        self.assertEqual([i.episode for i in result], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        self.assertTrue(all(i.season == 1 for i in result))
+
+    def test_postprocess_series_episodes_real_bb_vol_liefde_season6(self) -> None:
+        """SUCCESS → real "B&B Vol Liefde" Seizoen 6 data gets the real season number.
+
+        Regression test for the live bug report: this show's episodes are
+        always titled "Afl. <n>" with no "S<n>:A<n>" pattern at all, in
+        ANY season. The real season number must come from
+        extract_series_title(), which reads it from the season folder's
+        cached metaData — not from per-episode text, which carries no
+        season component at all.
+        """
+
+        self.channel._current_season_number = 6
+        raw_subtitles = ["Afl. 4", "Afl. 3", "Afl. 2", "Afl. 1"]  # real API order: newest-first
+        items = []
+        for idx, subtitle in enumerate(raw_subtitles):
+            result_set = {"content": {
+                "id": f"bb{idx}", "title": "B&B Vol Liefde", "subtitle": subtitle,
+                "image": {}, "logo": {},
+            }}
+            items.append(self.channel.create_episode_item(result_set))
+
+        result = self.channel._postprocess_series_episodes("", items)
+        self.assertTrue(all(i.season == 6 for i in result))
+        self.assertEqual([i.episode for i in result], [1, 2, 3, 4])
+
+    def test_postprocess_series_episodes_normalizes_then_dedupes(self) -> None:
+        """SUCCESS → wrapper numbers episodes and still de-duplicates titles."""
+
+        e1 = self._unnumbered_episode("Show")
+        e1.metaData["nlziet:subtitle"] = "Afl. 3"
+        e2 = self._unnumbered_episode("Show")
+        e2.metaData["nlziet:subtitle"] = "Afl. 2"
+        result = self.channel._postprocess_series_episodes("", [e1, e2])
+        self.assertEqual([i.episode for i in result], [1, 2])
+        self.assertEqual(result[0].name, "Afl. 2 (Show)")
+        self.assertEqual(result[1].name, "Afl. 3 (Show)")
+
+    # -- deduplicate_episode_titles ----------------------------------------
+
+    def test_deduplicate_episode_titles_all_identical(self) -> None:
+        """SUCCESS → identical titles are replaced by their subtitle."""
+
+        e1 = MediaItem("Show", "https://x/1", media_type=mediatype.EPISODE)
+        e1.metaData["nlziet:subtitle"] = "Afl. 1"
+        e2 = MediaItem("Show", "https://x/2", media_type=mediatype.EPISODE)
+        e2.metaData["nlziet:subtitle"] = "Afl. 2"
+        items = self.channel.deduplicate_episode_titles("", [e1, e2])
+        self.assertEqual(items[0].name, "Afl. 1 (Show)")
+        self.assertEqual(items[1].name, "Afl. 2 (Show)")
+
+
+    def test_deduplicate_episode_titles_partial(self) -> None:
+        """SUCCESS → only duplicated titles (2+) are disambiguated; unique ones untouched."""
+
+        e1 = MediaItem("Dup", "https://x/1", media_type=mediatype.EPISODE)
+        e1.metaData["nlziet:subtitle"] = "Afl. 1"
+        e2 = MediaItem("Dup", "https://x/2", media_type=mediatype.EPISODE)
+        e2.metaData["nlziet:subtitle"] = "Afl. 2"
+        e3 = MediaItem("Unique", "https://x/3", media_type=mediatype.EPISODE)
+        e3.metaData["nlziet:subtitle"] = "Afl. 3"
+        items = self.channel.deduplicate_episode_titles("", [e1, e2, e3])
+        self.assertEqual(items[0].name, "Afl. 1 (Dup)")
+        self.assertEqual(items[1].name, "Afl. 2 (Dup)")
+        self.assertEqual(items[2].name, "Unique")
+
+
+    def test_deduplicate_episode_titles_all_unique(self) -> None:
+        """SUCCESS → all-unique titles are left unmodified."""
+
+        e1 = MediaItem("One", "https://x/1", media_type=mediatype.EPISODE)
+        e2 = MediaItem("Two", "https://x/2", media_type=mediatype.EPISODE)
+        items = self.channel.deduplicate_episode_titles("", [e1, e2])
+        self.assertEqual(items[0].name, "One")
+        self.assertEqual(items[1].name, "Two")
+
+
+    def test_deduplicate_episode_titles_single_episode_noop(self) -> None:
+        """SUCCESS → fewer than two episodes returns items unchanged."""
+
+        e1 = MediaItem("Only", "https://x/1", media_type=mediatype.EPISODE)
+        items = self.channel.deduplicate_episode_titles("", [e1])
+        self.assertEqual(items[0].name, "Only")
+
+    # -- create_search_result_item -----------------------------------------
+
+    def test_create_search_result_series(self) -> None:
+        """SUCCESS → type 'Series' becomes a FolderItem."""
+
+        result_set = {"content": {
+            "id": "srid", "title": "Found Series", "type": "Series", "tags": [],
+            "image": {}, "logo": {},
+        }}
+        item = self.channel.create_search_result_item(result_set)
+        self.assertIsInstance(item, FolderItem)
+        self.assertIn("/v8/series/srid", item.url)
+
+
+    def test_create_search_result_movie(self) -> None:
+        """SUCCESS → type 'Movie' becomes a playable movie."""
+
+        result_set = {"content": {
+            "id": "mrid", "title": "Found Movie", "type": "Movie", "tags": [],
+            "image": {}, "logo": {},
+        }}
+        item = self.channel.create_search_result_item(result_set)
+        self.assertIsInstance(item, MediaItem)
+        self.assertEqual(item.media_type, mediatype.MOVIE)
+        self.assertIn("context=OnDemand", item.url)
+        self.assertIn("id=mrid", item.url)
+
+
+    def test_create_search_result_episode(self) -> None:
+        """SUCCESS → an unknown type becomes an episode."""
+
+        result_set = {"content": {
+            "id": "eid", "title": "Some Episode", "type": "Vod", "tags": [],
+            "image": {}, "logo": {},
+        }}
+        item = self.channel.create_search_result_item(result_set)
+        self.assertEqual(item.media_type, mediatype.EPISODE)
+
+
+    def test_create_search_result_empty(self) -> None:
+        """SUCCESS → empty content returns None."""
+
+        self.assertIsNone(self.channel.create_search_result_item({}))
+        self.assertIsNone(self.channel.create_search_result_item({"content": {}}))
+
+    # -- extract_series_data ------------------------------------------------
+
+    def test_extract_series_data_seasons(self) -> None:
+        """SUCCESS → seasons are returned as folders, newest first."""
+
+        self.channel.parentItem = MediaItem("Series", "https://api.nlziet.nl/v8/series/sid")
+        data = json.dumps({"content": {
+            "id": "sid", "title": "My Series",
+            "seasons": [{"id": "s2", "title": "Season 2"}, {"id": "s1", "title": "Season 1"}],
+        }})
+        # extract_series_data() also builds episode shortcuts, which fetch episodes
+        # per season — stub those calls out, this test only cares about folder order.
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            result_data, items = self.channel.extract_series_data(data)
+        self.assertEqual(result_data, "")
+        season_folders = [i for i in items if isinstance(i, FolderItem)]
+        self.assertEqual(len(season_folders), 2)
+        self.assertIn("seasonId=s2", season_folders[0].url)
+        self.assertIn("seasonId=s1", season_folders[1].url)
+
+
+    def test_extract_series_data_empty_content(self) -> None:
+        """SUCCESS → empty content returns no items."""
+
+        self.channel.parentItem = MediaItem("S", "https://api.nlziet.nl/v8/series/sid")
+        _, items = self.channel.extract_series_data("{}")
+        self.assertEqual(items, [])
+
+
+    def test_extract_series_data_nested_content(self) -> None:
+        """SUCCESS → handles the data.content wrapper format."""
+
+        self.channel.parentItem = MediaItem("S", "https://api.nlziet.nl/v8/series/sid")
+        data = json.dumps({"data": {"content": {
+            "id": "sid", "title": "Nested", "seasons": [{"id": "s1", "title": "S1"}],
+        }}})
+        # extract_series_data() also builds episode shortcuts, which fetch episodes
+        # per season — stub those calls out, this test only cares about the wrapper format.
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            _, items = self.channel.extract_series_data(data)
+        self.assertEqual(len([i for i in items if isinstance(i, FolderItem)]), 1)
+
+
+    def test_extract_series_data_seasonless(self) -> None:
+        """SUCCESS → a seasonless series fetches episodes directly (no intermediate folder)."""
+
+        self.channel.parentItem = MediaItem("Series", "https://api.nlziet.nl/v8/series/sid")
+        ep = MediaItem("Episode 1", "https://example.com/ep1")
+        data = json.dumps({"content": {"id": "sid", "title": "Show", "seasons": []}})
+        with patch("chn_nlziet.chn_class.Channel.process_folder_list",
+                   return_value=[ep]) as mock_pfl:
+            _, items = self.channel.extract_series_data(data)
+        mock_pfl.assert_called_once()
+        parent = mock_pfl.call_args[0][0]
+        self.assertIn("/v9/series/sid/episodes?", parent.url)
+        self.assertNotIn("seasonId", parent.url)
+        self.assertIn(ep, items)
+
+
+    def test_extract_series_data_stores_series_title_in_season_metadata(self) -> None:
+        """SUCCESS → season folders carry nlziet:series_title for Up Next support."""
+
+        self.channel.parentItem = MediaItem("Series", "https://api.nlziet.nl/v8/series/sid")
+        data = json.dumps({"content": {
+            "id": "sid", "title": "Great Show", "seasons": [{"id": "s1", "title": "Season 1"}],
+        }})
+        # extract_series_data() also builds episode shortcuts, which fetch episodes
+        # per season — stub those calls out, this test only cares about season metadata.
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            _, items = self.channel.extract_series_data(data)
+        season_folders = [i for i in items if isinstance(i, FolderItem)]
+        self.assertEqual(season_folders[0].metaData.get("nlziet:series_title"), "Great Show")
+
+
+    def test_extract_series_data_stores_real_season_number_in_metadata(self) -> None:
+        """SUCCESS → season folders carry the real season number, not a constant.
+
+        Regression test for the real "B&B Vol Liefde" bug: two seasons
+        titled "Seizoen 6 - Zomer 2026" and "Seizoen 5 - Zomer 2025",
+        each with plain "Afl. <n>" episode subtitles (no "S<n>:A<n>"
+        pattern at all). Every season folder must carry its own real
+        season number so create_episode_item() doesn't collapse every
+        season to season 1.
+        """
+
+        self.channel.parentItem = MediaItem("Series", "https://api.nlziet.nl/v8/series/sid")
+        data = json.dumps({"content": {
+            "id": "sid", "title": "B&B Vol Liefde",
+            "seasons": [
+                {"id": "s6", "title": "Seizoen 6 - Zomer 2026"},
+                {"id": "s5", "title": "Seizoen 5 - Zomer 2025"},
+            ],
+        }})
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            _, items = self.channel.extract_series_data(data)
+        season_folders = {f.metaData.get("nlziet:season_number"): f
+                          for f in items if isinstance(f, FolderItem)}
+        self.assertIn("seasonId=s6", next(f.url for n, f in season_folders.items() if n == 6))
+        self.assertIn("seasonId=s5", next(f.url for n, f in season_folders.items() if n == 5))
+
+    # -- extract_series_title ------------------------------------------------
+
+    def test_extract_series_title_reads_parent_metadata(self) -> None:
+        """SUCCESS → caches the series title read from parentItem.metaData."""
+
+        parent = FolderItem("Season 1", "https://api.nlziet.nl/v9/series/sid/episodes?seasonId=s1",
+                            content_type="episodes")
+        parent.metaData["nlziet:series_title"] = "Great Show"
+        self.channel.parentItem = parent
+        data, items = self.channel.extract_series_title("{}")
+        self.assertEqual(items, [])
+        self.assertEqual(self.channel._current_series_title, "Great Show")
+
+
+    def test_extract_series_title_no_parent_metadata(self) -> None:
+        """SUCCESS → caches an empty string when the parent has no series title."""
+
+        parent = FolderItem("Season 1", "https://api.nlziet.nl/v9/series/sid/episodes?seasonId=s1",
+                            content_type="episodes")
+        self.channel.parentItem = parent
+        self.channel.extract_series_title("{}")
+        self.assertEqual(self.channel._current_series_title, "")
+
+
+    def test_extract_series_title_reads_season_number(self) -> None:
+        """SUCCESS → caches the season number read from parentItem.metaData."""
+
+        parent = FolderItem("Season 6", "https://api.nlziet.nl/v9/series/sid/episodes?seasonId=s6",
+                            content_type="episodes")
+        parent.metaData["nlziet:season_number"] = 6
+        self.channel.parentItem = parent
+        self.channel.extract_series_title("{}")
+        self.assertEqual(self.channel._current_season_number, 6)
+
+
+    def test_extract_series_title_no_season_number_defaults_zero(self) -> None:
+        """SUCCESS → caches 0 when the parent has no season number."""
+
+        parent = FolderItem("Season 1", "https://api.nlziet.nl/v9/series/sid/episodes?seasonId=s1",
+                            content_type="episodes")
+        self.channel.parentItem = parent
+        self.channel.extract_series_title("{}")
+        self.assertEqual(self.channel._current_season_number, 0)
+
+    # -- _parse_season_number ------------------------------------------------
+
+    def test_parse_season_number_bare_digits(self) -> None:
+        """SUCCESS → a bare numeric title is used directly."""
+
+        self.assertEqual(self.channel._parse_season_number("5", 99), 5)
+
+    def test_parse_season_number_seizoen_prefix(self) -> None:
+        """SUCCESS → "Seizoen <n> - ..." titles are parsed for the number.
+
+        Matches the real NLZIET title format for shows like "B&B Vol
+        Liefde": "Seizoen 6 - Zomer 2026".
+        """
+
+        self.assertEqual(self.channel._parse_season_number("Seizoen 6 - Zomer 2026", 99), 6)
+
+    def test_parse_season_number_falls_back_to_position(self) -> None:
+        """SUCCESS → an unparseable title falls back to chronological position."""
+
+        self.assertEqual(self.channel._parse_season_number("The Finale", 3), 3)
+        self.assertEqual(self.channel._parse_season_number("", 2), 2)
+
+    # -- episode shortcuts: _fetch_continue_item / _fetch_season_episodes --
+
+    def test_fetch_continue_item(self) -> None:
+        """SUCCESS → continue watching returns a playable item from the /play endpoint."""
+
+        response = json.dumps({"content": {"id": "ep42", "title": "Familiediner"}})
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=response) as mock_open:
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            item = self.channel._fetch_continue_item("sid")
+        self.assertIn("ep42", item.url)
+        self.assertIn("/v9/stream/handshake", item.url)
+        self.assertTrue(item.dontGroup)
+        self.assertIn("/v9/series/sid/play", mock_open.call_args[0][0])
+
+
+    def test_fetch_continue_item_empty_response(self) -> None:
+        """SUCCESS → an empty response returns None."""
+
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            self.assertIsNone(self.channel._fetch_continue_item("sid"))
+
+
+    def test_fetch_continue_item_error_status_returns_none(self) -> None:
+        """SUCCESS → an HTTP error status returns None."""
+
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=500, url=None, error=True, reason="fail")
+            self.assertIsNone(self.channel._fetch_continue_item("sid"))
+
+
+    def test_fetch_continue_item_no_content_id(self) -> None:
+        """SUCCESS → content without an id returns None."""
+
+        with patch("resources.lib.urihandler.UriHandler.open",
+                   return_value=json.dumps({"content": {"title": "No ID"}})):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            self.assertIsNone(self.channel._fetch_continue_item("sid"))
+
+
+    def test_fetch_season_episodes_basic(self) -> None:
+        """SUCCESS → returns (broadcastAt, item) tuples in API response order."""
+
+        response = json.dumps({"data": [
+            {"content": {"id": "ep1", "subtitle": "S1:A1 Pilot",
+                        "broadcastAt": "2024-01-01T00:00:00+01:00"}},
+            {"content": {"id": "ep2", "subtitle": "S1:A2 Second",
+                        "broadcastAt": "2024-01-08T00:00:00+01:00"}},
+        ]})
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=response) as mock_open:
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            result = self.channel._fetch_season_episodes("sid", "s1")
+        self.assertEqual(len(result), 2)
+        broadcast_at, item = result[0]
+        self.assertEqual(broadcast_at, "2024-01-01T00:00:00+01:00")
+        self.assertIn("ep1", item.url)
+        self.assertTrue(item.dontGroup)
+        self.assertEqual(item.metaData.get("nlziet:ep_title"), "S1:A1 Pilot")
+        call_url = mock_open.call_args[0][0]
+        self.assertIn("seasonId=s1", call_url)
+        self.assertIn("limit=400", call_url)
+
+
+    def test_fetch_season_episodes_no_season_id(self) -> None:
+        """SUCCESS → an empty season_id returns [] without an HTTP call."""
+
+        with patch("resources.lib.urihandler.UriHandler.open") as mock_open:
+            result = self.channel._fetch_season_episodes("sid", "")
+        self.assertEqual(result, [])
+        mock_open.assert_not_called()
+
+
+    def test_fetch_season_episodes_empty_response(self) -> None:
+        """SUCCESS → an empty HTTP response returns []."""
+
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            result = self.channel._fetch_season_episodes("sid", "s1")
+        self.assertEqual(result, [])
+
+
+    def test_fetch_season_episodes_no_broadcast_at(self) -> None:
+        """SUCCESS → a missing broadcastAt is treated as an empty string."""
+
+        response = json.dumps({"data": [{"content": {"id": "ep1", "subtitle": "Afl. 1"}}]})
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=response):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            result = self.channel._fetch_season_episodes("sid", "s1")
+        broadcast_at, item = result[0]
+        self.assertEqual(broadcast_at, "")
+        self.assertIn("ep1", item.url)
+
+    # -- _build_episode_shortcuts / _pick_boundary_episode / _is_ascending -
+
+    @staticmethod
+    def _dispatch_by_url(responses: dict):
+        """Build a UriHandler.open side_effect keyed by URL substring.
+
+        _build_episode_shortcuts() fetches continue/newest/oldest concurrently,
+        so a positional side_effect list (call order) is not safe — dispatch on
+        the requested URL instead, which is order-independent.
+        """
+
+        def _side_effect(url, *_args, **_kwargs):
+            for needle, response in responses.items():
+                if needle in url:
+                    return response
+            return ""
+        return _side_effect
+
+
+    def test_build_shortcuts_all_three(self) -> None:
+        """SUCCESS → returns continue, most-recent, and first-episode shortcuts in order."""
+
+        play_response = json.dumps({"content": {"id": "cont1", "title": "Continue Ep"}})
+        # seasons[0] = oldest season (s1): first1 has the min broadcastAt.
+        oldest_eps = json.dumps({"data": [
+            {"content": {"id": "old3", "subtitle": "S0:A3 Last",
+                        "broadcastAt": "2020-03-01T00:00:00+01:00"}},
+            {"content": {"id": "first1", "subtitle": "S0:A1 Pilot",
+                        "broadcastAt": "2020-01-01T00:00:00+01:00"}},
+        ]})
+        # seasons[-1] = newest season (s2): ep10 has the max broadcastAt.
+        newest_eps = json.dumps({"data": [
+            {"content": {"id": "ep10", "subtitle": "S1:A10 Latest",
+                        "broadcastAt": "2024-03-01T00:00:00+01:00"}},
+            {"content": {"id": "ep1n", "subtitle": "S1:A1 Start",
+                        "broadcastAt": "2024-01-01T00:00:00+01:00"}},
+        ]})
+        with patch("resources.lib.urihandler.UriHandler.open",
+                   side_effect=self._dispatch_by_url({
+                       "/play": play_response,
+                       "seasonId=s2": newest_eps,
+                       "seasonId=s1": oldest_eps,
+                   })):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            shortcuts = self.channel._build_episode_shortcuts(
+                "sid", [{"id": "s1"}, {"id": "s2"}])
+        self.assertEqual(len(shortcuts), 3)
+        self.assertIn("cont1", shortcuts[0].url)
+        self.assertIn("ep10", shortcuts[1].url)
+        self.assertIn("first1", shortcuts[2].url)
+
+
+    def test_build_shortcuts_omits_continue_when_same_as_first(self) -> None:
+        """SUCCESS → continue is omitted when it points at the same episode as first."""
+
+        same_id = "same1"
+        play_response = json.dumps({"content": {"id": same_id, "title": "Same Ep"}})
+        season_eps = json.dumps({"data": [
+            {"content": {"id": same_id, "subtitle": "S1:A1 Same",
+                        "broadcastAt": "2024-01-01T00:00:00+01:00"}},
+            {"content": {"id": "last1", "subtitle": "S1:A3 Latest",
+                        "broadcastAt": "2024-03-01T00:00:00+01:00"}},
+        ]})
+        with patch("resources.lib.urihandler.UriHandler.open",
+                   side_effect=self._dispatch_by_url({
+                       "/play": play_response,
+                       "seasonId=s1": season_eps,
+                   })):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            shortcuts = self.channel._build_episode_shortcuts("sid", [{"id": "s1"}])
+        self.assertEqual(len(shortcuts), 2)
+        urls = [s.url for s in shortcuts]
+        self.assertTrue(any("last1" in u for u in urls))
+        self.assertTrue(any(same_id in u for u in urls))
+
+
+    def test_build_shortcuts_empty_seasons(self) -> None:
+        """SUCCESS → returns [] for an empty seasons list."""
+
+        self.assertEqual(self.channel._build_episode_shortcuts("sid", []), [])
+
+
+    def test_build_shortcuts_no_series_id(self) -> None:
+        """SUCCESS → returns [] for an empty series_id."""
+
+        self.assertEqual(self.channel._build_episode_shortcuts("", [{"id": "s1"}]), [])
+
+
+    def test_build_shortcuts_all_fetches_fail(self) -> None:
+        """SUCCESS → all fetch failures are handled gracefully, returning []."""
+
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            shortcuts = self.channel._build_episode_shortcuts("sid", [{"id": "s1"}])
+        self.assertEqual(shortcuts, [])
+
+
+    def test_build_shortcuts_picks_by_broadcast_at(self) -> None:
+        """SUCCESS → first/latest are chosen by broadcastAt, not API response order."""
+
+        play_response = json.dumps({"content": {"id": "cont1", "title": "C"}})
+        season_eps = json.dumps({"data": [
+            {"content": {"id": "ep3", "subtitle": "S1:A3 Last",
+                        "broadcastAt": "2024-03-01T00:00:00+01:00"}},
+            {"content": {"id": "ep2", "subtitle": "S1:A2 Mid",
+                        "broadcastAt": "2024-02-01T00:00:00+01:00"}},
+            {"content": {"id": "ep1", "subtitle": "S1:A1 First",
+                        "broadcastAt": "2024-01-01T00:00:00+01:00"}},
+        ]})
+        with patch("resources.lib.urihandler.UriHandler.open",
+                   side_effect=self._dispatch_by_url({
+                       "/play": play_response,
+                       "seasonId=s1": season_eps,
+                   })):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            shortcuts = self.channel._build_episode_shortcuts("sid", [{"id": "s1"}])
+        self.assertEqual(len(shortcuts), 3)
+        self.assertIn("cont1", shortcuts[0].url)
+        self.assertIn("ep3", shortcuts[1].url)
+        self.assertIn("ep1", shortcuts[2].url)
+
+
+    @staticmethod
+    def _make_ep(ep_id: str, broadcast_at: str = ""):
+        """Helper: create a (broadcastAt, MediaItem) tuple."""
+
+        item = MediaItem(ep_id, f"https://example.com/{ep_id}")
+        return (broadcast_at, item)
+
+
+    def test_pick_boundary_none_for_empty(self) -> None:
+        """SUCCESS → returns None for empty input."""
+
+        self.assertIsNone(self.channel._pick_boundary_episode([], True))
+
+
+    def test_pick_boundary_single_item(self) -> None:
+        """SUCCESS → returns the only item regardless of direction."""
+
+        eps = [self._make_ep("only")]
+        self.assertIs(self.channel._pick_boundary_episode(eps, True), eps[0][1])
+
+
+    def test_pick_boundary_ascending_api_broadcastAt_agree(self) -> None:
+        """SUCCESS → ascending API order and broadcastAt agree on first/last."""
+
+        eps = [
+            self._make_ep("ep1", "2024-01-01T00:00:00+00:00"),
+            self._make_ep("ep2", "2024-02-01T00:00:00+00:00"),
+            self._make_ep("ep3", "2024-03-01T00:00:00+00:00"),
+        ]
+        first = self.channel._pick_boundary_episode(eps, True)
+        last = self.channel._pick_boundary_episode(eps, False)
+        self.assertIn("ep1", first.url)
+        self.assertIn("ep3", last.url)
+
+
+    def test_pick_boundary_descending_api_broadcastAt_agree(self) -> None:
+        """SUCCESS → broadcastAt corrects an inverted (descending) API order."""
+
+        eps = [
+            self._make_ep("ep3", "2024-03-01T00:00:00+00:00"),
+            self._make_ep("ep2", "2024-02-01T00:00:00+00:00"),
+            self._make_ep("ep1", "2024-01-01T00:00:00+00:00"),
+        ]
+        first = self.channel._pick_boundary_episode(eps, True)
+        last = self.channel._pick_boundary_episode(eps, False)
+        self.assertIn("ep1", first.url)
+        self.assertIn("ep3", last.url)
+
+
+    def test_pick_boundary_majority_vote_no_first_available(self) -> None:
+        """SUCCESS → descending API order: pick_first=True picks the oldest (last in list)."""
+
+        eps = [
+            self._make_ep("newest", "2024-12-01T00:00:00+00:00"),
+            self._make_ep("oldest", "2020-01-01T00:00:00+00:00"),
+        ]
+        first = self.channel._pick_boundary_episode(eps, True)
+        last = self.channel._pick_boundary_episode(eps, False)
+        self.assertIn("oldest", first.url)
+        self.assertIn("newest", last.url)
+
+
+    def test_is_ascending_majority_decides(self) -> None:
+        """SUCCESS → a single date out of order does not change the direction."""
+
+        dates = ["2024-01-01", "2024-02-01", "2023-01-01", "2024-03-01", "2024-04-01"]
+        self.assertTrue(self.channel._is_ascending(dates))
+        self.assertFalse(self.channel._is_ascending(dates[::-1]))
+
+
+    def test_is_ascending_identical_dates(self) -> None:
+        """SUCCESS → a series added all at once counts as oldest-first."""
+
+        self.assertTrue(self.channel._is_ascending(["2026-05-23", "2026-05-23", "2026-05-23"]))
+
+
+    def test_is_ascending_tie_defaults_false(self) -> None:
+        """SUCCESS → without a majority the list counts as descending (False)."""
+
+        self.assertFalse(self.channel._is_ascending(["2024-02-01", "2024-01-01", "2024-03-01"]))
+
+
+    def test_is_ascending_missing_timestamps_defaults_false(self) -> None:
+        """SUCCESS → fewer than two dated entries defaults to descending (False)."""
+
+        self.assertFalse(self.channel._is_ascending(["", ""]))
+        self.assertFalse(self.channel._is_ascending(["2024-01-01", ""]))
+
+    # -- update_vod_item / search_site --------------------------------------
+
+    def test_update_vod_item_success(self) -> None:
+        """SUCCESS → a valid handshake response completes the item."""
+
+        item = MediaItem("Test", "https://api.nlziet.nl/v9/stream/handshake?context=OnDemand&id=x")
+        handshake = json.dumps({
+            "manifestUrl": "https://example.com/stream.mpd",
+            "drm": {"licenseUrl": "https://license.example.com/", "headers": {}},
+        })
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=handshake), \
+                patch("resources.lib.streams.mpd.Mpd.get_license_key", return_value="key"), \
+                patch("resources.lib.streams.mpd.Mpd.set_input_stream_addon_input"):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            result = self.channel.update_vod_item(item)
+        self.assertTrue(result.complete)
+
+
+    def test_update_vod_item_error_response_incomplete(self) -> None:
+        """SUCCESS → an error response leaves the item incomplete."""
+
+        item = MediaItem("Test", "https://api.nlziet.nl/v9/stream/handshake?context=OnDemand&id=x")
+        error_response = json.dumps({
+            "errors": [{"type": "InvalidAsset", "message": "Not playable"}],
+        })
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=error_response):
+            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
+            result = self.channel.update_vod_item(item)
+        self.assertFalse(result.complete)
+
+
+    def test_search_site_forwards_needle(self) -> None:
+        """SUCCESS → search_site delegates to the base class with the search URL template."""
+
+        with patch("resources.lib.chn_class.Channel.search_site",
+                   return_value=[]) as mock_search:
+            self.channel.search_site(needle="foo")
+        args, _ = mock_search.call_args
+        self.assertIn("/v9/search", args[1])
+        self.assertEqual(args[2], "foo")
+
+    # -- _parse_duration / _set_vod_metadata --------------------------------
+
+    def test_parse_duration_hours_and_minutes(self) -> None:
+        """SUCCESS → parses combined hours and minutes."""
+
+        self.assertEqual(self.channel._parse_duration("1u 23m"), 4980)
+
+
+    def test_parse_duration_hours_only(self) -> None:
+        """SUCCESS → parses hours-only durations."""
+
+        self.assertEqual(self.channel._parse_duration("2u"), 7200)
+
+
+    def test_parse_duration_minutes_only(self) -> None:
+        """SUCCESS → parses minutes-only durations."""
+
+        self.assertEqual(self.channel._parse_duration("45m"), 2700)
+
+
+    def test_parse_duration_empty(self) -> None:
+        """SUCCESS → an empty string parses to 0."""
+
+        self.assertEqual(self.channel._parse_duration(""), 0)
+
+
+    def test_parse_duration_garbage(self) -> None:
+        """SUCCESS → unparseable input parses to 0."""
+
+        self.assertEqual(self.channel._parse_duration("no numbers"), 0)
+
+
+    def test_metadata_description_with_subtitle(self) -> None:
+        """SUCCESS → subtitle is shown as a bold heading above the description."""
+
+        item = MediaItem("test", "http://example.com")
+        content = {"subtitle": "Afl. 5", "description": "Episode plot text.",
+                   "image": {}, "logo": {}}
+        self.channel._set_vod_metadata(item, content)
+        self.assertIn("[B]Afl. 5[/B]", item.description)
+        self.assertIn("Episode plot text.", item.description)
+
+
+    def test_metadata_subtitle_equals_description(self) -> None:
+        """SUCCESS → no duplication when subtitle equals description."""
+
+        item = MediaItem("test", "http://example.com")
+        content = {"subtitle": "Same Title", "description": "Same Title", "image": {}, "logo": {}}
+        self.channel._set_vod_metadata(item, content)
+        self.assertEqual(item.description, "Same Title")
+
+
+    def test_metadata_subtitle_only(self) -> None:
+        """SUCCESS → subtitle is used as description when no description is present."""
+
+        item = MediaItem("test", "http://example.com")
+        content = {"subtitle": "Just Subtitle", "image": {}, "logo": {}}
+        self.channel._set_vod_metadata(item, content)
+        self.assertEqual(item.description, "Just Subtitle")
+
+
+    def test_metadata_poster_and_thumb(self) -> None:
+        """SUCCESS → portrait maps to poster, landscape maps to thumb."""
+
+        item = MediaItem("test", "http://example.com")
+        content = {"image": {"portraitUrl": "https://x/p.jpg", "landscapeUrl": "https://x/l.jpg"},
+                   "logo": {}}
+        self.channel._set_vod_metadata(item, content)
+        self.assertEqual(item.thumb, "https://x/l.jpg")
+        self.assertEqual(item.poster, "https://x/p.jpg")
+
+
+    def test_metadata_studio(self) -> None:
+        """SUCCESS → contentProvider maps to the Studio info label."""
+
+        item = MediaItem("test", "http://example.com")
+        content = {"contentProvider": "Rtl", "image": {}, "logo": {}}
+        self.channel._set_vod_metadata(item, content)
+        self.assertTrue(item.has_info_label("Studio"))
+
+
+    def test_metadata_broadcast_date(self) -> None:
+        """SUCCESS → broadcastedAt is parsed and applied via _apply_broadcast_date."""
+
+        item = MediaItem("test", "http://example.com")
+        content = {"broadcastedAt": "2026-02-19T20:30:00+01:00", "image": {}, "logo": {}}
+        with patch.object(self.channel, "_apply_broadcast_date") as mock_apply:
+            self.channel._set_vod_metadata(item, content)
+        mock_apply.assert_called_once_with(item, "2026-02-19T20:30:00+01:00")
+
+
+    def test_metadata_null_fields(self) -> None:
+        """SUCCESS → null image/logo/description fields do not raise."""
+
+        item = MediaItem("test", "http://example.com")
+        content = {
+            "subtitle": None, "description": None, "image": None, "logo": None,
+            "contentProvider": None, "broadcastedAt": None, "formattedDuration": None,
+        }
+        self.channel._set_vod_metadata(item, content)
+
 
 class TestNlzietLoggedOnProperty(ChannelTest):
     """Tests for the Channel.loggedOn property."""
@@ -1805,8 +2887,9 @@ class TestNlzietChannelLive(ChannelTest):
         """Live: update_live_item completes a live channel item with a valid stream URL."""
 
         main_items = self.channel.process_folder_list(None)
-        self.assertGreater(len(main_items), 0, "No items in main channel list")
-        live_channels = self.channel.process_folder_list(main_items[0])
+        live_folders = [i for i in main_items if i.isLive]
+        self.assertGreater(len(live_folders), 0, "No live folder in main channel list")
+        live_channels = self.channel.process_folder_list(live_folders[0])
         self.assertGreater(len(live_channels), 0, "No live channels returned to test stream update on")
         with patch("resources.lib.streams.mpd.Mpd.set_input_stream_addon_input"):
             updated = self.channel.update_live_item(live_channels[0])
