@@ -72,7 +72,6 @@ _monitor: Optional[xbmc.Monitor] = None
 def _abort_requested() -> bool:
     """ Whether Kodi has requested that all running work is stopped. """
 
-    # A single Monitor is kept for the process, so that long loops can poll it cheaply.
     global _monitor
     if _monitor is None:
         _monitor = xbmc.Monitor()
@@ -107,9 +106,6 @@ class Channel(chn_class.Channel):
     _item_detail_cache: ClassVar[Dict[str, dict]] = {}
     """
     In-process RAM cache mapping contentItemId → content dict from v9/item/detail.
-
-    Avoids one HTTP round-trip per channel on every channel-list refresh within
-    the same Kodi session. Invalidated only by process restart.
     """
 
 
@@ -426,10 +422,7 @@ class Channel(chn_class.Channel):
                             program: Optional[dict],
                             stream_url: str = "") -> Optional[MediaItem]:
         """
-        Build and enrich a program MediaItem from a channel and program dict.
-
-        Enriches the item with v9/item/detail metadata (when ``contentItemId``
-        is present in ``program``) and adds channel-level identity onto the item.
+        Build a program MediaItem from a channel and program dict.
 
         :param channel:     The ``channel`` dict from the result set.
         :param program:     A ``program`` from ``programLocations``;
@@ -494,12 +487,7 @@ class Channel(chn_class.Channel):
 
     def _prefetch_live_details(self, data: str) -> tuple:
         """
-        Pre-fetch all v9/item/detail entries for the live EPG in parallel.
-
-        Collects every ``contentItemId`` found in ``programLocations`` (current
-        and next program) from the raw live-EPG JSON, then fetches all that are
-        not already cached using a ``ThreadPoolExecutor``.  The original ``data``
-        string is returned unchanged so the normal creator pipeline can proceed.
+        Pre-fetch the details of all programs in the live EPG in parallel.
 
         :param data:    Raw JSON string from the live-EPG endpoint.
 
@@ -523,8 +511,6 @@ class Channel(chn_class.Channel):
                     ids.add(cid)
 
         to_fetch = [cid for cid in ids if cid not in Channel._item_detail_cache]
-        # Leaving the pool joins its workers, so it is not entered while Kodi is shutting
-        # down. The prefetch is an optimisation and the creators fetch what they need.
         if to_fetch and not _abort_requested():
             with ThreadPoolExecutor(max_workers=min(len(to_fetch), 10)) as executor:
                 executor.map(self._get_item_detail, to_fetch)
@@ -584,7 +570,6 @@ class Channel(chn_class.Channel):
                 msg = LanguageHelper.get_localized_string(LanguageHelper.ContentNotPlayable)
             else:
                 continue
-            # What about other error types? premium? subscribtion?
 
             XbmcWrapper.show_dialog("NLZIET", msg)
 
