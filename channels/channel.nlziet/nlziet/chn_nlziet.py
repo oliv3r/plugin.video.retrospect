@@ -22,7 +22,7 @@ API_V7_APPCONFIG = "/v7/appconfig"
 
 # NLZIET channel defaults
 APPCONFIG_HEARTBEAT_DEFAULT = 90  # seconds
-APPCONFIG_SYNC_MAX_AGE = 240      # seconds (15 minutes) before a stale appconfig resets to defaults
+APPCONFIG_SYNC_MAX_AGE = 240      # seconds before a stale appconfig resets to defaults
 APPCONFIG_SYNC_MAX_FAIL = 10      # consecutive failures before resetting to defaults
 APPCONFIG_INIT_RETRY_MAX = 3      # interactive retries shown to the user during init
 
@@ -70,8 +70,6 @@ class Channel(chn_class.Channel):
         self.noImage = channel_info.icon
 
         if self.is_service:
-            # No user is present to answer a dialog and the service needs this instance to
-            # schedule its updates, so a failed sync is logged and left to the next one.
             if not self._sync_appconfig():
                 Logger.warning("NLZIET: Appconfig sync failed during service init. "
                                "Continuing with the default values.")
