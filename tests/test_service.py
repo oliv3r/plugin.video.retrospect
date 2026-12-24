@@ -580,6 +580,26 @@ class TestChnClassServiceInterface(unittest.TestCase):
         instance._report_playback(tasks)
         callback.assert_called_once_with()
 
+    def test_iptv_active(self) -> None:
+        """SUCCESS → IPTV Simple is served unless it is missing or IPTV Manager does it."""
+
+        from resources.lib.service import RetroService
+
+        simple = "System.HasAddon(pvr.iptvsimple)"
+        manager = "System.HasAddon(service.iptv.manager)"
+        for installed, manager_enabled, expected in (
+                ([], True, False),
+                ([manager], False, False),
+                ([simple], True, True),
+                ([simple, manager], True, False),
+                ([simple, manager], False, True)):
+            with self.subTest(installed=installed, manager_enabled=manager_enabled), \
+                    patch("resources.lib.service.xbmc.getCondVisibility",
+                          side_effect=lambda condition, found=installed: condition in found), \
+                    patch("resources.lib.service.KodiSettings") as mock_settings:
+                mock_settings.return_value.get_boolean_setting.return_value = manager_enabled
+                self.assertEqual(RetroService._iptv_active(), expected)
+
     def test_run_skips_setup_iptvsimple_when_iptv_active_false(self) -> None:
         """SUCCESS → setup_iptvsimple() not called when _iptv_active returns False."""
         from resources.lib.service import RetroService

@@ -827,15 +827,15 @@ class TestIptvSimpleHelperWriters(unittest.TestCase):
             self.assertTrue(os.path.exists(path))
 
 
-    def test_write_epg_includes_optional_fields_description_genre_stream(self) -> None:
-        """write_epg emits <desc>, <category>, and <stream> when provided."""
+    def test_write_epg_includes_optional_fields(self) -> None:
+        """write_epg emits <desc>, <category> and a catch-up stream when provided."""
         epg = {"ch1": [{
             "start": "2026-01-01T20:00:00+00:00",
             "stop": "2026-01-01T21:00:00+00:00",
             "title": "The Show",
             "description": "A great show",
             "genre": "Drama",
-            "stream": "https://cdn.example.com/recording.mp4",
+            "stream": "plugin://retrospect/?a=1&b=2",
         }]}
         with tempfile.TemporaryDirectory() as tmp:
             from resources.lib.helpers.iptvsimplehelper import IptvSimpleHelper
@@ -847,7 +847,8 @@ class TestIptvSimpleHelperWriters(unittest.TestCase):
         self.assertIsNotNone(prog)
         self.assertEqual(prog.findtext("desc"), "A great show")  # type: ignore[union-attr]
         self.assertEqual(prog.findtext("category"), "Drama")  # type: ignore[union-attr]
-        self.assertEqual(prog.findtext("stream"), "https://cdn.example.com/recording.mp4")  # type: ignore[union-attr]
+        assert prog is not None
+        self.assertEqual(prog.get("catchup-id"), "plugin://retrospect/?a=1&b=2")
 
 
     def test_write_epg_invalid_timestamp_passes_through(self) -> None:

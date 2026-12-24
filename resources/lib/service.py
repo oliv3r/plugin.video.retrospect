@@ -64,11 +64,17 @@ class RetroService(xbmc.Monitor):
     @staticmethod
     def _iptv_active() -> bool:
         """
-        Check whether IPTV Manager is active to determine if we should run.
+        Whether Retrospect provides the channels and guide to IPTV Simple itself.
 
-        :returns:   - True when we should run,
+        :returns:   - True when IPTV Simple is present and IPTV Manager does not serve it,
                     - False otherwise.
         """
+
+        if not xbmc.getCondVisibility("System.HasAddon(pvr.iptvsimple)"):
+            return False
+
+        if not xbmc.getCondVisibility("System.HasAddon(service.iptv.manager)"):
+            return True
 
         return not KodiSettings(Logger.instance()).get_boolean_setting("iptv.enabled")
 
@@ -106,7 +112,7 @@ class RetroService(xbmc.Monitor):
         if not os.path.isdir(iptv_dir):
             try:
                 os.makedirs(iptv_dir)
-            except OSError as exc:
+            except OSError:
                 Logger.error("RetroService: failed to create iptv dir", exc_info=True)
                 return
 

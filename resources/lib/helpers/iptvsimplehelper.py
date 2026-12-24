@@ -10,7 +10,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Dict, Optional
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 import xbmcaddon
 import xbmcvfs
@@ -494,7 +494,7 @@ class IptvSimpleHelper(object):
         for s in streams:
             lines.append(
                 f'#EXTINF:-1 tvg-id="{s["id"]}" tvg-name="{s["name"]}" '
-                f'tvg-logo="{s["logo"]}" group-title="{s["group"]}",{s["name"]}')
+                f'tvg-logo="{s["logo"]}" group-title="{s["group"]}" catchup="vod",{s["name"]}')
             lines.append(s["stream"])
         content = "\n".join(lines) + "\n"
 
@@ -509,11 +509,11 @@ class IptvSimpleHelper(object):
     @staticmethod
     def _convert_timestamp(timestamp: str) -> str:
         """
-        Convert the NLZIET timestamp to a iso timestamp for us.
+        Convert an ISO 8601 timestamp to an XMLTV timestamp.
 
         :param timestamp:  timestamp to convert
 
-        :return: - ISO formatted timestamp or,
+        :return: - XMLTV formatted timestamp or,
                  - The same timestamp offered if conversion failed.
         """
 
@@ -557,9 +557,11 @@ class IptvSimpleHelper(object):
             for prog in programmes:
                 start = self._convert_timestamp(prog["start"])
                 stop = self._convert_timestamp(prog["stop"])
+                stream = prog.get("stream", "")
+                catchup = f" catchup-id={quoteattr(stream)}" if stream else ""
                 lines.append(
                     f'  <programme start="{escape(start)}" stop="{escape(stop)}"'
-                    f' channel="{escape(chn_id)}">')
+                    f' channel="{escape(chn_id)}"{catchup}>')
                 title = escape(prog["title"])
                 lines.append(f"    <title>{title}</title>")
                 image = prog.get("image", "")
@@ -574,9 +576,6 @@ class IptvSimpleHelper(object):
                 genre = prog.get("genre", "")
                 if genre:
                     lines.append(f"    <category>{escape(genre)}</category>")
-                stream = prog.get("stream", "")
-                if stream:
-                    lines.append(f"    <stream>{escape(stream)}</stream>")
                 lines.append("  </programme>")
         lines.append("</tv>")
         content = "\n".join(lines) + "\n"
