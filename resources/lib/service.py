@@ -79,8 +79,7 @@ class RetroService(xbmc.Monitor):
 
         channel_index = ChannelIndex.get_register()
         for channel_entry in channel_index.get_channels():
-            # The manifest fields are a gate only: most channels want no service work at all and
-            # constructing them is not free, so decide before instantiating anything.
+            # Constructing a channel is not free, so the manifest decides whether it is needed.
             wants_service_update = channel_entry.service_interval is not None
             if not wants_service_update:
                 Logger.debug("RetroService: '%s' declares no service work — not enrolling",
@@ -93,7 +92,6 @@ class RetroService(xbmc.Monitor):
                              channel_entry.channelName)
                 continue
 
-            # The instance is authoritative: channels may update their interval at runtime.
             service_interval = self._resolve_interval(
                 getattr(channel, 'service_interval', None))
             if service_interval is not None:
@@ -111,8 +109,8 @@ class RetroService(xbmc.Monitor):
 
 
     def _refresh_interval(self, task: _ChannelTask) -> None:
-        # A channel may adjust its own interval at runtime, so the value captured at enrolment
-        # goes stale. An unusable value keeps the last good interval: never un-schedule a task.
+        """ Follow a channel that adjusts its own interval, ignoring unusable values. """
+
         if task.interval_source is None:
             return
 
@@ -196,13 +194,11 @@ def run_service() -> None:
 
     try:
         UriHandler.create_uri_handler(
-            # No shared HTTP cache: it would contend with the plugin process over the same files.
+            # The plugin process uses the files of the shared cache and cookie jar without a lock.
             cache_dir=None,
-            # In-memory jar: the shared cookiejar.dat has no cross-process lock and is saved on
-            # every request, so this long-lived process would clobber the plugin's fresh cookies.
             cookie_jar=None,
             ignore_ssl_errors=AddonSettings.ignore_ssl_errors(),
-            # Lower than the 30s default: caps how long an in-flight request stalls Kodi shutdown.
+            # A request in progress delays the shutdown of Kodi.
             web_time_out=10)
         TextureHandler.set_texture_handler(Config, Logger.instance(), UriHandler.instance())
 
