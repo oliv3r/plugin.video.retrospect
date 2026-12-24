@@ -66,10 +66,6 @@ from resources.lib.logger import Logger
 DEVICE_FLOW_INTERVAL = 5           # seconds between poll attempts
 DEVICE_FLOW_EXPIRES_IN = 900       # seconds until the device code expires
 
-# Device flow defaults (RFC 8628 §3.2)
-DEVICE_FLOW_INTERVAL = 5           # seconds between poll attempts
-DEVICE_FLOW_EXPIRES_IN = 900       # seconds until the device code expires
-
 # Token expiry
 ACCESS_TOKEN_REFRESH_MARGIN = 300  # seconds before token expiry for refresh
 ACCESS_TOKEN_EXPIRY_DEFAULT = 3600 # seconds default fallback
@@ -713,7 +709,6 @@ class OAuth2Handler(AuthenticationHandler, ABC):
 
         if result == "slow_down":
             self._poll_interval += DEVICE_FLOW_INTERVAL
-            # fall-through
 
         if result in ("slow_down", "authorization_pending"):
             self._next_poll_at = time.time() + self._poll_interval

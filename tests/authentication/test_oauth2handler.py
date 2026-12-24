@@ -807,7 +807,7 @@ class TestOAuth2HandlerNetwork(unittest.TestCase):
         from resources.lib.urihandler import UriStatus
 
         mock_open.return_value = json.dumps({"error": "authorization_pending"})
-        self._mock_instance.return_value.status = UriStatus(
+        self._mock_status.return_value = UriStatus(
             code=400, url="", error=True, reason="Bad Request")
 
         result = self.handler._device_access_token_request("device_code")
@@ -820,7 +820,7 @@ class TestOAuth2HandlerNetwork(unittest.TestCase):
 
         from resources.lib.urihandler import UriStatus
         mock_open.return_value = ""
-        self._mock_instance.return_value.status = UriStatus(code=0, url="", error=True, reason="timeout")
+        self._mock_status.return_value = UriStatus(code=0, url="", error=True, reason="timeout")
 
         result = self.handler._device_access_token_request("device_code")
 
@@ -932,8 +932,8 @@ class TestOAuth2HandlerNetwork(unittest.TestCase):
 
         from resources.lib.urihandler import UriStatus
         error_status = UriStatus(code=503, url="", error=True, reason="Service Unavailable")
-        with unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status = error_status
+        with unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value = error_status
             result = self.handler._exchange_code("authcode", "verifier123")
 
         self.assertFalse(result)
@@ -954,10 +954,10 @@ class TestOAuth2HandlerStartDeviceFlow(unittest.TestCase):
         from resources.lib.urihandler import UriStatus
         self.handler = _make_handler()
         ok_status = UriStatus(code=200, url="", error=False, reason="OK")
-        instance_patcher = unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
-        self._mock_instance = instance_patcher.start()
-        self._mock_instance.return_value.status = ok_status
-        self.addCleanup(instance_patcher.stop)
+        status_patcher = unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
+        self._mock_status = status_patcher.start()
+        self._mock_status.return_value = ok_status
+        self.addCleanup(status_patcher.stop)
 
     @unittest.mock.patch("resources.lib.urihandler.UriHandler.open")
     def test_start_device_flow_success(self, mock_open: unittest.mock.MagicMock) -> None:
@@ -1017,8 +1017,8 @@ class TestOAuth2HandlerStartDeviceFlow(unittest.TestCase):
 
         from resources.lib.urihandler import UriStatus
         mock_open.return_value = ""
-        with unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status = UriStatus(
+        with unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value = UriStatus(
                 code=0, url="", error=True, reason="connection refused")
             result = self.handler._device_authorization_request()
 
