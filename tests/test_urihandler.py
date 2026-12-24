@@ -420,6 +420,25 @@ class TestUriHandler(unittest.TestCase):
         cookie_value_retrieved = data.get("cookies", {}).get(cookie_name)
         self.assertEqual(cookie_value, cookie_value_retrieved)
 
+    def test_set_cookie_before_handler_initialized(self):
+        """SUCCESS → set_cookie() is a safe no-op before create_uri_handler() runs.
+
+        Several channels (NPO, RTL, VTM, Kijk, Dumpert) set a cookie-consent
+        cookie directly from __init__(). That's fine for a normal plugin
+        request, but channel instantiation also happens with no real HTTP
+        session at all (settings.xml regeneration, channel-index
+        enumeration) — regression test for a real crash there:
+        AttributeError: 'NoneType' object has no attribute 'cookieJar'.
+        """
+
+        # setUp() already resets the handler to None; assert that explicitly
+        # since this test depends on it.
+        self.assertIsNone(UriHandler.instance())
+
+        cookie = UriHandler.set_cookie(name="site_cookie_consent", value="yes", domain=".npo.nl")
+        self.assertIsNotNone(cookie)
+        self.assertEqual(cookie.name, "site_cookie_consent")
+
     def test_set_cookie_with_cache(self):
         UriHandler.create_uri_handler(cache_dir=self.output_folder,
                                       cookie_jar=os.path.join(self.output_folder, "cookies.txt"))
