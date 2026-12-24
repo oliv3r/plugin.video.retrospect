@@ -194,7 +194,6 @@ def run_service() -> None:
         dual_logger=lambda msg, level=4: xbmc.log(msg, level))
 
     try:
-        # Channels built from here on run headless: there is no user to answer any dialog.
         Channel.is_service = True
 
         UriHandler.create_uri_handler(
