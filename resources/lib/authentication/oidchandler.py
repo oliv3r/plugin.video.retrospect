@@ -49,37 +49,6 @@ class OIDCHandler(OAuth2Handler):
         super().__init__(realm, client_id, headers=headers)
 
 
-    def _token_exchange_request(self, data: dict,
-                               headers: Optional[dict] = None) -> Optional[dict]:
-        """
-        Perform a Token Exchange (RFC 8693) and return the claims from the result.
-
-        Fetches tokens via the token endpoint, saves the result, and decodes
-        the new access token to return its JWT claims.  The caller may inspect
-        the claims (e.g. to verify a domain-specific claim was embedded) before
-        proceeding.
-
-        Because :meth:`_fetch_tokens` guarantees ``access_token`` is a valid
-        JWT, the returned dict is always decodable — callers need not guard
-        against ``None`` from :meth:`decode_token`.
-
-        :param data:    Form data for the token endpoint POST.
-        :param headers: Optional HTTP headers (e.g. ``Authorization: Bearer``
-                        for grant types that require the current token).
-
-        :return: - JWT claims dict from the new access token.
-                 - ``None`` on any failure (HTTP error, missing token, invalid JWT).
-        """
-
-        tokens = self._fetch_tokens(data, headers)
-        if tokens is None:
-            return None
-
-        self._save_tokens(tokens)
-
-        return self.decode_token(tokens["access_token"])
-
-
     def _get_username_from_access_token(self, access_token: str) -> str:
         """
         Extract a human-readable username from an OIDC JWT access token.
@@ -519,5 +488,5 @@ class OIDCHandler(OAuth2Handler):
         if not isinstance(userinfo, dict):
             raise RuntimeError("Unexpected non-dict response from UserInfo endpoint")
 
-        Logger.debug(f"OIDC: User info retrieved for: {userinfo.get('email', 'N/A')}")
+        Logger.debug("OIDC: User info retrieved")
         return userinfo

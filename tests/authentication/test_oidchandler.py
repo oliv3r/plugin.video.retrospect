@@ -267,9 +267,9 @@ class TestOIDCHandlerGetUserInfo(unittest.TestCase):
 
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  return_value='{"error":"invalid_token"}'), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status.error = True
-            mock_instance.return_value.status.code = 401
+             unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value.error = True
+            mock_status.return_value.code = 401
 
             with self.assertRaises(PermissionError):
                 self.handler.get_user_info()
@@ -279,9 +279,9 @@ class TestOIDCHandlerGetUserInfo(unittest.TestCase):
 
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  return_value='{"error":"insufficient_scope"}'), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status.error = True
-            mock_instance.return_value.status.code = 403
+             unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value.error = True
+            mock_status.return_value.code = 403
 
             with self.assertRaises(PermissionError):
                 self.handler.get_user_info()
@@ -291,9 +291,9 @@ class TestOIDCHandlerGetUserInfo(unittest.TestCase):
 
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  return_value=""), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status.error = True
-            mock_instance.return_value.status.code = 503
+             unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value.error = True
+            mock_status.return_value.code = 503
 
             with self.assertRaises(RuntimeError):
                 self.handler.get_user_info()
@@ -304,8 +304,8 @@ class TestOIDCHandlerGetUserInfo(unittest.TestCase):
         """get_user_info() returns the parsed userinfo dict on success."""
 
         mock_open.return_value = '{"email": "test@example.com", "name": "Test User"}'
-        with unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status.error = False
+        with unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value.error = False
 
             result = self.handler.get_user_info()
 
@@ -317,8 +317,8 @@ class TestOIDCHandlerGetUserInfo(unittest.TestCase):
         """get_user_info() passes Authorization: Bearer <access_token> to the request."""
 
         mock_open.return_value = '{"email": "x"}'
-        with unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status.error = False
+        with unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value.error = False
             self.handler.get_user_info()
 
         _, kwargs = mock_open.call_args
@@ -559,7 +559,7 @@ class TestOIDCDoSilentReauth(unittest.TestCase):
         self.handler._id_token = "id"
         self.handler._access_token = "acc"
         mock_uri.open.return_value = ""
-        mock_uri.instance.return_value.status = UriStatus(
+        mock_uri.last_status.return_value = UriStatus(
             code=0, url="", error=True, reason="network down")
 
         self.assertFalse(self.handler._silent_authentication())
@@ -676,7 +676,7 @@ class TestOIDCSilentTokenGrantClaims(unittest.TestCase):
 
         from resources.lib.urihandler import UriStatus
         mock_uri.open.return_value = ""
-        mock_uri.instance.return_value.status = UriStatus(
+        mock_uri.last_status.return_value = UriStatus(
             code=302, url="https://localhost/callback?code=abc&state=", error=False, reason="Found")
 
         self.handler._set_claims(id_token_claims={"profileId": {"value": "p1", "essential": True}})
@@ -701,7 +701,7 @@ class TestOIDCSilentTokenGrantClaims(unittest.TestCase):
 
         from resources.lib.urihandler import UriStatus
         mock_uri.open.return_value = ""
-        mock_uri.instance.return_value.status = UriStatus(
+        mock_uri.last_status.return_value = UriStatus(
             code=302, url="https://localhost/callback?code=abc&state=", error=False, reason="Found")
 
         self.handler._id_token = "id"
@@ -740,13 +740,13 @@ class TestOIDCEndSession(unittest.TestCase):
         return unittest.mock.MagicMock(error=error, code=code, reason="OK")
 
     @unittest.mock.patch("resources.lib.urihandler.UriHandler.open")
-    @unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
+    @unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
     def test_revokes_access_token_and_ends_session(
-            self, mock_instance: unittest.mock.MagicMock,
+            self, mock_status: unittest.mock.MagicMock,
             mock_open: unittest.mock.MagicMock) -> None:
         """Posts to revocation and GETs end_session when both tokens are present."""
 
-        mock_instance.return_value.status = self._make_uri_status(error=False)
+        mock_status.return_value = self._make_uri_status(error=False)
         handler = _make_oidc_handler()
         handler._access_token = "acc_tok"
         handler._id_token = "id_tok"
@@ -764,13 +764,13 @@ class TestOIDCEndSession(unittest.TestCase):
 
 
     @unittest.mock.patch("resources.lib.urihandler.UriHandler.open")
-    @unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
+    @unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
     def test_skips_revocation_when_no_access_token(
-            self, mock_instance: unittest.mock.MagicMock,
+            self, mock_status: unittest.mock.MagicMock,
             mock_open: unittest.mock.MagicMock) -> None:
         """Does not POST to revocation when access_token is empty."""
 
-        mock_instance.return_value.status = self._make_uri_status(error=False)
+        mock_status.return_value = self._make_uri_status(error=False)
         handler = _make_oidc_handler()
         handler._access_token = ""
         handler._id_token = "id_tok"
@@ -784,13 +784,13 @@ class TestOIDCEndSession(unittest.TestCase):
 
 
     @unittest.mock.patch("resources.lib.urihandler.UriHandler.open")
-    @unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
+    @unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
     def test_skips_end_session_when_no_id_token(
-            self, mock_instance: unittest.mock.MagicMock,
+            self, mock_status: unittest.mock.MagicMock,
             mock_open: unittest.mock.MagicMock) -> None:
         """Does not GET end_session when id_token is empty."""
 
-        mock_instance.return_value.status = self._make_uri_status(error=False)
+        mock_status.return_value = self._make_uri_status(error=False)
         handler = _make_oidc_handler()
         handler._access_token = "acc_tok"
         handler._id_token = ""
@@ -804,13 +804,13 @@ class TestOIDCEndSession(unittest.TestCase):
 
 
     @unittest.mock.patch("resources.lib.urihandler.UriHandler.open")
-    @unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
+    @unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
     def test_returns_false_when_revocation_fails(
-            self, mock_instance: unittest.mock.MagicMock,
+            self, mock_status: unittest.mock.MagicMock,
             mock_open: unittest.mock.MagicMock) -> None:
         """Returns False when the revocation endpoint reports an error."""
 
-        mock_instance.return_value.status = self._make_uri_status(error=True, code=400)
+        mock_status.return_value = self._make_uri_status(error=True, code=400)
         handler = _make_oidc_handler()
         handler._access_token = "acc_tok"
         handler._id_token = ""
@@ -822,13 +822,13 @@ class TestOIDCEndSession(unittest.TestCase):
 
 
     @unittest.mock.patch("resources.lib.urihandler.UriHandler.open")
-    @unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
+    @unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
     def test_no_calls_when_no_tokens(
-            self, mock_instance: unittest.mock.MagicMock,
+            self, mock_status: unittest.mock.MagicMock,
             mock_open: unittest.mock.MagicMock) -> None:
         """Makes no HTTP calls when both access_token and id_token are empty."""
 
-        mock_instance.return_value.status = self._make_uri_status(error=False)
+        mock_status.return_value = self._make_uri_status(error=False)
         handler = _make_oidc_handler()
         handler._access_token = ""
         handler._id_token = ""
@@ -841,13 +841,13 @@ class TestOIDCEndSession(unittest.TestCase):
 
 
     @unittest.mock.patch("resources.lib.urihandler.UriHandler.open")
-    @unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
+    @unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
     def test_returns_false_when_end_session_fails(
-            self, mock_instance: unittest.mock.MagicMock,
+            self, mock_status: unittest.mock.MagicMock,
             mock_open: unittest.mock.MagicMock) -> None:
         """Returns False when the end_session endpoint reports an error."""
 
-        mock_instance.return_value.status = self._make_uri_status(error=True, code=500)
+        mock_status.return_value = self._make_uri_status(error=True, code=500)
         handler = _make_oidc_handler()
         handler._access_token = ""
         handler._id_token = "id_tok"
