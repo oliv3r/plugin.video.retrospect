@@ -1576,6 +1576,22 @@ class TestNlzietChannelUnit(ChannelTest):
         self.assertTrue(all(e.get("stream") == "plugin://replay" for e in epg["npo1"]))
 
 
+    def test_create_iptv_epg_makes_no_request_per_programme(self) -> None:
+        """SUCCESS → the EPG comes from the day guides alone, including descriptions."""
+
+        import chn_nlziet
+        with patch.object(self.channel, "_get_item_detail") as mock_detail:
+            epg = self._build_replay_epg(
+                {"title": "Show", "contentItemId": "cid-1", "isReplayAllowed": True,
+                 "description": "About the show",
+                 "startAt": "2026-01-01T20:00:00+00:00", "endAt": "2026-01-01T21:00:00+00:00"},
+                now_ts=1767301200.0)
+        mock_detail.assert_not_called()
+        self.assertEqual(epg["npo1"][0]["description"], "About the show")
+        self.assertEqual(len(epg["npo1"]),
+                         chn_nlziet.EPG_DEFAULT_PAST_DAYS + chn_nlziet.EPG_DEFAULT_FUTURE_DAYS + 1)
+
+
     def test_create_iptv_epg_adds_no_stream_without_replay_rights(self) -> None:
         """SUCCESS → an aired programme without replay rights gets no stream."""
 
@@ -1615,8 +1631,10 @@ class TestNlzietChannelUnit(ChannelTest):
         item = self.channel._create_replay_item("cid-1", self._REPLAY_CHANNEL, {"title": "Show"})
         stream = MagicMock()
         with patch.object(self.channel, "_configure_drm_stream",
-                          return_value=stream) as mock_configure:
+                          return_value=stream) as mock_configure, \
+                patch.object(self.channel, "_add_item_detail") as mock_detail:
             result = self.channel.update_replay_item(item)
+        mock_detail.assert_called_once_with(item, "cid-1")
         mock_configure.assert_called_once_with(item.url)
         self.assertTrue(result.complete)
         self.assertEqual(result.streams, [stream])

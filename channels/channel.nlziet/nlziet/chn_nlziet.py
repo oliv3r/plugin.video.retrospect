@@ -291,9 +291,6 @@ class Channel(chn_class.Channel):
         """
         Build a playable MediaItem for a catchup or watch-ahead stream.
 
-        Delegates to ``_build_program_item`` with a pre-built catchup URL so
-        that the resulting item carries full channel art and detail metadata.
-
         :param cid:      Content item ID (``contentItemId`` from the API).
         :param channel:  The ``channel`` dict from the EPG entry.
         :param program:  The ``content`` dict from the program location entry.
@@ -322,7 +319,7 @@ class Channel(chn_class.Channel):
             "&sourceType=Dash"
         )
 
-        return self._build_program_item(channel, program, url)
+        return self._build_program_item(channel, program, url, add_detail=False)
 
 
     # -- Shared metadata helpers ------------------------------------------
@@ -691,7 +688,8 @@ class Channel(chn_class.Channel):
 
     def _build_program_item(self, channel: Optional[dict],
                             program: Optional[dict],
-                            stream_url: str = "") -> Optional[MediaItem]:
+                            stream_url: str = "",
+                            add_detail: bool = True) -> Optional[MediaItem]:
         """
         Build a program MediaItem from a channel and program dict.
 
@@ -699,6 +697,7 @@ class Channel(chn_class.Channel):
         :param program:     A ``program`` from ``programLocations``;
                             may be ``None`` or ``{}`` to skip EPG metadata.
         :param stream_url:  Stream URL for the item.
+        :param add_detail:  Whether to request the details of the program.
 
         :return: - A populated MediaItem, or
                  - ``None`` on error.
@@ -745,9 +744,10 @@ class Channel(chn_class.Channel):
         prog_image = program.get("image") or {}
         item.fanart = prog_image.get("landscapeUrl") or channel_logo or self.fanart
         item.poster = prog_image.get("portraitUrl") or channel_logo or self.poster
+        item.description = program.get("description") or ""
 
         content_item_id = program.get("contentItemId") or ""
-        if content_item_id:
+        if content_item_id and add_detail:
             self._add_item_detail(item, content_item_id)
 
         self._apply_broadcast_date(item, program.get("firstBroadcast") or program.get("startAt"))
@@ -946,10 +946,6 @@ class Channel(chn_class.Channel):
         """
         Fetch the DASH stream URL for a catchup or watch-ahead programme.
 
-        Both catchup (already-aired) and watch-ahead (not-yet-aired) items
-        share the same ``context=Epg`` handshake URL shape; the server handles
-        the time-relative difference internally.
-
         :param MediaItem item: The item to update with stream info.
         :return: The updated item.
         """
@@ -957,6 +953,8 @@ class Channel(chn_class.Channel):
         Logger.debug(f"Updating catchup stream for: {item.name}")
         stream = self._configure_drm_stream(item.url)
         if stream:
+            content_item_id = parse_qs(urlparse(item.url).query)["id"][0]
+            self._add_item_detail(item, content_item_id)
             item.streams.append(stream)
             item.complete = True
         return item
