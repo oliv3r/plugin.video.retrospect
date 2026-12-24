@@ -627,6 +627,16 @@ class TestRetroServiceIntervalRefresh(unittest.TestCase):
 class TestRunServiceBootstrap(unittest.TestCase):
     """Process bootstrap performed by run_service() before the main loop starts."""
 
+    def setUp(self) -> None:
+        from resources.lib.chn_class import Channel
+        self._orig_is_service = Channel.is_service
+
+
+    def tearDown(self) -> None:
+        from resources.lib.chn_class import Channel
+        Channel.is_service = self._orig_is_service
+
+
     @staticmethod
     def _run_service(ignore_ssl_errors: bool = False,
                      run_side_effect: Any = None) -> Dict[str, Any]:
@@ -657,6 +667,16 @@ class TestRunServiceBootstrap(unittest.TestCase):
                 "error": error,
             }
         return mocks
+
+
+    def test_run_service_marks_channels_as_headless(self) -> None:
+        """SUCCESS → Channel.is_service is True for every channel built by the service."""
+
+        from resources.lib.chn_class import Channel
+
+        self._run_service()
+
+        self.assertTrue(Channel.is_service)
 
 
     def test_run_service_creates_an_uri_handler_without_shared_state(self) -> None:

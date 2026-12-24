@@ -10,6 +10,7 @@ from typing import Any, Callable, List, Optional
 import xbmc
 
 from resources.lib.addonsettings import AddonSettings
+from resources.lib.chn_class import Channel
 from resources.lib.helpers.channelimporter import ChannelIndex
 from resources.lib.logger import Logger
 from resources.lib.retroconfig import Config
@@ -193,6 +194,9 @@ def run_service() -> None:
         dual_logger=lambda msg, level=4: xbmc.log(msg, level))
 
     try:
+        # Channels built from here on run headless: there is no user to answer any dialog.
+        Channel.is_service = True
+
         UriHandler.create_uri_handler(
             # The plugin process uses the files of the shared cache and cookie jar without a lock.
             cache_dir=None,

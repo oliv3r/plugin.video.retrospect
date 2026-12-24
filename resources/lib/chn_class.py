@@ -56,6 +56,9 @@ class Channel:
     are clamped at enrolment time.
     """
 
+    is_service: bool = False
+    """ True when this channel was instantiated by the background service (no user present). """
+
     def __init__(self, channel_info):
         """ Initialisation of the class.
 
