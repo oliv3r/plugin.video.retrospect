@@ -12,7 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote
 
-from resources.lib.urihandler import UriHandler
+from resources.lib.urihandler import UriHandler, UriStatus
 from resources.lib.logger import Logger
 
 
@@ -38,6 +38,19 @@ class TestUriHandler(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.output_folder)
+
+    def test_status_is_kept_per_thread(self) -> None:
+        """SUCCESS → a failed request in another thread leaves our status alone."""
+
+        handler = UriHandler.create_uri_handler(ignore_ssl_errors=False)
+        handler.status = UriStatus(code=200, url="good", error=False, reason="OK")
+        failed = UriStatus(code=404, url="bad", error=True, reason="Not Found")
+
+        thread = threading.Thread(target=setattr, args=(handler, "status", failed))
+        thread.start()
+        thread.join()
+
+        self.assertEqual(UriHandler.last_status().code, 200)
 
     def test_get(self):
         UriHandler.create_uri_handler()

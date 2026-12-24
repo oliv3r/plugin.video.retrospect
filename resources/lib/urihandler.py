@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import os
+import threading
 import time
 
 from http.cookiejar import Cookie, CookieJar, MozillaCookieJar
@@ -358,11 +359,21 @@ class _RequestsHandler(object):
         if self.ignoreSslErrors:
             Logger.warning("Ignoring all SSL errors in Python")
 
-        # status of the most recent call
-        self.status = UriStatus(code=0, url=None, error=False, reason=None)
+        self.__status = threading.local()
 
         # for download animation
         self.__animationIndex = -1
+
+    @property
+    def status(self) -> UriStatus:
+        """ The status of the most recent call made by the current thread. """
+
+        return getattr(self.__status, "value",
+                       UriStatus(code=0, url=None, error=False, reason=None))
+
+    @status.setter
+    def status(self, status: UriStatus) -> None:
+        self.__status.value = status
 
     def download(self, uri, filename, folder, progress_callback=None, proxy=None, params="",
                  data="", json="", referer=None, additional_headers=None):
