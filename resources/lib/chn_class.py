@@ -900,6 +900,14 @@ class Channel:
 
         pass
 
+    def service_playback_changed(self) -> None:
+        """
+        Called by the background service when playback in Kodi starts, stops, seeks,
+        pauses or resumes, for any video.
+        """
+
+        pass
+
     def get_default_cache_path(self):
         """ Returns the default cache path for this channel.
 

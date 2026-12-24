@@ -22,6 +22,14 @@ MAX_SERVICE_INTERVAL = 3600   # 60 minutes
 
 _CHECK_INTERVAL = 2           # seconds between stop-condition checks in the main loop
 
+_PLAYBACK_NOTIFICATIONS = frozenset((
+    "Player.OnAVStart",
+    "Player.OnPause",
+    "Player.OnResume",
+    "Player.OnSeek",
+    "Player.OnStop",
+))
+
 
 @dataclasses.dataclass
 class _ChannelTask:
@@ -36,12 +44,16 @@ class _ChannelTask:
     last_interval_source_value: Any = None
     """ Last value seen from ``interval_source``, so an unchanged value is not re-resolved. """
 
+    playback_callback: Optional[Callable[[], None]] = None
+    """ Called when playback in Kodi starts, stops, seeks, pauses or resumes. """
+
 
 class RetroService(xbmc.Monitor):
     """ Background service that dispatches periodic callbacks to enrolled channels. """
 
     def __init__(self) -> None:
         super(RetroService, self).__init__()
+        self._playback_changed = False
 
 
     @staticmethod
@@ -101,7 +113,8 @@ class RetroService(xbmc.Monitor):
                     callback=channel.service_update,
                     last_run=0.0,
                     interval=service_interval,
-                    interval_source=lambda ch=channel: getattr(ch, 'service_interval', None)))
+                    interval_source=lambda ch=channel: getattr(ch, 'service_interval', None),
+                    playback_callback=channel.service_playback_changed))
                 Logger.info("RetroService: '%s' [service_update] every %ss",
                             channel_entry.channelName, service_interval)
 
@@ -146,22 +159,41 @@ class RetroService(xbmc.Monitor):
             if now - task.last_run < task.interval:
                 continue
 
-            Logger.debug("RetroService: calling [%s] for '%s'",
-                         task.callback.__name__, task.channel_name)
             try:
-                # The plugin process writes the same settings file, and saving any setting writes
-                # the whole file. Start from what is on disk, to not restore outdated values.
-                AddonSettings.clear_cached_addon_settings_object()
-                task.callback()
-                Logger.debug("RetroService: [%s] done for '%s'",
-                             task.callback.__name__, task.channel_name)
-            except KeyboardInterrupt:
-                raise
-            except BaseException as e:
-                Logger.warning("RetroService: [%s] failed for '%s': %s",
-                               task.callback.__name__, task.channel_name, e)
+                self._call(task.callback, task.channel_name)
             finally:
                 task.last_run = now
+
+
+    def _report_playback(self, tasks: List[_ChannelTask]) -> None:
+        """ Tell the channels about a change in playback, if there was one.
+
+        :param tasks:   List of enrolled channel tasks.
+
+        """
+
+        if not self._playback_changed:
+            return
+
+        self._playback_changed = False
+        for task in tasks:
+            if task.playback_callback is not None:
+                self._call(task.playback_callback, task.channel_name)
+
+
+    @staticmethod
+    def _call(callback: Callable[[], None], channel_name: str) -> None:
+        Logger.debug("RetroService: calling [%s] for '%s'", callback.__name__, channel_name)
+        try:
+            # Saving a setting writes the whole file, which the plugin process writes as well.
+            AddonSettings.clear_cached_addon_settings_object()
+            callback()
+            Logger.debug("RetroService: [%s] done for '%s'", callback.__name__, channel_name)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
+            Logger.warning("RetroService: [%s] failed for '%s': %s",
+                           callback.__name__, channel_name, e)
 
 
     def _run(self) -> None:
@@ -179,9 +211,17 @@ class RetroService(xbmc.Monitor):
         Logger.info("RetroService: entering main loop")
         Logger.debug("RetroService: main loop tick every %ss", tick)
         while not self.waitForAbort(tick):
+            self._report_playback(tasks)
             self._tick(tasks)
 
         Logger.info("RetroService: stopped")
+
+
+    def onNotification(self, sender: str, method: str, data: str) -> None:
+        """ React to playback changes. """
+
+        if method in _PLAYBACK_NOTIFICATIONS:
+            self._playback_changed = True
 
 
 def run_service() -> None:

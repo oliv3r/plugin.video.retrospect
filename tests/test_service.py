@@ -341,6 +341,31 @@ class TestChnClassServiceInterface(unittest.TestCase):
         instance = object.__new__(Channel)
         instance.service_update()  # must not raise
 
+    def test_base_service_playback_changed_is_noop(self) -> None:
+        """SUCCESS → channels do not have to handle playback changes."""
+
+        from resources.lib.chn_class import Channel
+        object.__new__(Channel).service_playback_changed()  # must not raise
+
+    def test_playback_change_reaches_the_channel_once(self) -> None:
+        """SUCCESS → a playback notification runs the channel callback on the next tick."""
+
+        from resources.lib.service import RetroService, _ChannelTask
+
+        callback = MagicMock(__name__="service_playback_changed")
+        tasks = [_ChannelTask("Ch", MagicMock(), 0.0, 10, playback_callback=callback),
+                 _ChannelTask("Other", MagicMock(), 0.0, 10)]
+        instance = RetroService()
+
+        instance._report_playback(tasks)
+        callback.assert_not_called()
+
+        instance.onNotification("xbmc", "Player.OnAVStart", "{}")
+        callback.assert_not_called()
+        instance._report_playback(tasks)
+        instance._report_playback(tasks)
+        callback.assert_called_once_with()
+
 
 class TestRetroServiceEnrollmentGate(unittest.TestCase):
     """Manifest gate deciding which channels _enroll_channels() instantiates at all."""
