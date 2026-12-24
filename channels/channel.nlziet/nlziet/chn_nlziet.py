@@ -68,7 +68,7 @@ APPCONFIG_INIT_RETRY_MAX = 3      # interactive retries shown to the user during
 # EPG
 EPG_DEFAULT_PAST_DAYS        = 3          # days
 EPG_DEFAULT_FUTURE_DAYS      = 3          # days
-EPG_MAX_SERVER_TIME_DRIFT    = 300        # seconds; discard server timestamp if clock drift exceeds 5 minutes
+EPG_MAX_SERVER_TIME_DRIFT    = 300        # seconds
 EPG_PROGRAM_LOCATION_CURRENT = 0
 
 # Subscription feature strings that map to a premium (add-on package) item.
@@ -372,12 +372,7 @@ class Channel(chn_class.Channel):
         if not self.loggedOn:
             return {}
 
-        parent = None
-        if parameter_parser is not None:
-            parent = MediaItem(self.channelName, self.mainListUri)
-
         epg: Dict[str, Any] = {}
-        replay_items: List[MediaItem] = []
 
         now_ts = self._get_server_time()
         today = date.fromtimestamp(now_ts)
@@ -411,6 +406,10 @@ class Channel(chn_class.Channel):
                 if channel_id not in epg:
                     epg[channel_id] = []
 
+                # Playback loads all items of a parent, so these are kept small.
+                parent = MediaItem(self.channelName, f"{self.mainListUri}/{channel_id}/{day}")
+                replay_items: List[MediaItem] = []
+
                 for prog in channel_entry.get("programLocations", []):
                     content = prog.get("content", {})
                     cid = content.get("contentItemId")
@@ -428,12 +427,13 @@ class Channel(chn_class.Channel):
                     epg_item = {"start": start_at, "stop": end_at, "title": title}
                     if landscape:
                         epg_item["image"] = landscape
+                    if content.get("description"):
+                        epg_item["description"] = content["description"]
                     first_broadcast = content.get("firstBroadcast", "")
                     if first_broadcast:
                         epg_item["date"] = first_broadcast[:10].replace("-", "")
 
-                    if (parameter_parser is not None and
-                        parent is not None):
+                    if parameter_parser is not None:
                         try:
                             program_start = datetime.fromisoformat(start_at).timestamp()
                             program_end = datetime.fromisoformat(end_at).timestamp()
@@ -444,10 +444,9 @@ class Channel(chn_class.Channel):
 
                     epg[channel_id].append(epg_item)
 
-        if (replay_items and
-            parameter_parser is not None and
-            parent is not None):
-            parameter_parser.pickler.store_media_items(parent.guid or "", parent, replay_items)
+                if replay_items and parameter_parser is not None:
+                    parameter_parser.pickler.store_media_items(
+                        parent.guid or "", parent, replay_items)
 
         return epg
 
