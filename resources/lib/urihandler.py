@@ -211,14 +211,6 @@ class UriHandler(object):
         # the rfc2109 parameters is not valid in Python 2.4 (Xbox), so we ommit it.
         handler = UriHandler.instance()
         if handler is None:
-            # Several channels set a cookie-consent cookie from their
-            # __init__() (e.g. NPO, RTL, VTM, Kijk, Dumpert). That works
-            # fine for a normal plugin request, but channel instantiation
-            # also happens in contexts with no real HTTP session at all
-            # (settings.xml (re)generation, channel-index enumeration) —
-            # there UriHandler.create_uri_handler() was never called. A
-            # cookie with nowhere to be stored is a no-op either way, so
-            # skip it instead of crashing the whole channel's __init__.
             Logger.warning("Cannot set cookie '%s': UriHandler not initialized yet.", name)
             return c
         handler.cookieJar.set_cookie(c)
