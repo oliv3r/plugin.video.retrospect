@@ -502,7 +502,7 @@ class IptvSimpleHelper(object):
 
         lines = ['<?xml version="1.0" encoding="utf-8"?>', "<providerMappings>"]
         for provider, names in sorted(providers.items()):
-            lines.append(f'  <providerMapping provider="{escape(provider)}">')
+            lines.append(f'  <providerMapping provider={quoteattr(provider)}>')
             for name in names:
                 lines.append(f"    <channelName>{escape(name)}</channelName>")
             lines.append("  </providerMapping>")
@@ -541,7 +541,7 @@ class IptvSimpleHelper(object):
                 continue
 
             if self._get_xml_setting(instance_settings_path, "enableProviderMappings") == "true":
-                return  # already enabled — nothing to do
+                return
 
             try:
                 with open(instance_settings_path, encoding="utf-8") as fh:
