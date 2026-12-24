@@ -270,24 +270,23 @@ class NLZIETHandler(OIDCHandler):
         Extend the OIDC refresh with a silent re-auth fallback
         when no refresh token is available or the refresh grant fails.
 
-        When no refresh token is stored, or when the refresh grant fails,
-        falls back to :meth:`_silent_authentication` directly.
+        Tokens are only cleared when the server rejected them, not when it
+        could not be reached.
         """
 
-        if not self._refresh_token:
-            if self._silent_authentication():
+        if self._refresh_token:
+            if super()._refresh_token_grant():
                 return True
-            self._clear_tokens()
-            return False
+            if self.server_unreachable:
+                return False
 
-        if super()._refresh_token_grant():
-            return True
+            self._clear_tokens("access_token")
+            self._clear_tokens("refresh_token")
 
-        self._clear_tokens("access_token")
-        self._clear_tokens("refresh_token")
-        # id_token hint may still be valid so retry again
         if self._silent_authentication():
             return True
+        if self._id_token and self.server_unreachable:
+            return False
 
         self._clear_tokens()
         return False
@@ -297,15 +296,8 @@ class NLZIETHandler(OIDCHandler):
         """
         Exchange the current access token for a profile-scoped token.
 
-        Uses a custom OIDC extension grant (``grant_type=profile``) to perform
-        a token exchange at the token endpoint.  Validates that the returned
-        JWT contains the ``profileId`` claim before updating the handler's
-        state, ensuring profile-based content filtering is enforced by the
-        backend.
-
-        On success, also registers the ``profileId`` as an OIDC claims request
-        (OpenID Connect Core 1.0, §5.5) so that any subsequent silent
-        re-authentication preserves the profile binding.
+        The new token is only kept when it carries the requested profile, which
+        is then also requested on silent re-authentication.
 
         :param profile_id: The profile UUID to embed as a claim.
 
@@ -328,11 +320,12 @@ class NLZIETHandler(OIDCHandler):
             "scope": "openid api",
         }
 
-        claims = self._token_exchange_request(data, headers=self.authentication_headers)
-        if claims is None:
+        tokens = self._fetch_tokens(data, headers=self.authentication_headers)
+        if tokens is None:
             Logger.error("NLZIET.auth: Profile token exchange failed")
             return False
 
+        claims = self.decode_token(tokens["access_token"]) or {}
         if "profileId" not in claims:
             Logger.warning(
                 "NLZIET.auth: Profile token exchange response missing profileId "
@@ -354,6 +347,8 @@ class NLZIETHandler(OIDCHandler):
                 f"(expected {profile_id!r}, got {token_profile_id!r})"
             )
             return False
+
+        self._save_tokens(tokens)
 
         id_token_claims = {
             "profileId": {
@@ -447,7 +442,7 @@ class NLZIETHandler(OIDCHandler):
             return
 
         AddonSettings.set_setting(DEVICE_SESSION_KEY, session_key, store=LOCAL)
-        Logger.debug(f"NLZIET.auth: Device session key {session_key!r} saved")
+        Logger.debug("NLZIET.auth: Device session key saved")
 
 
     @staticmethod
@@ -514,7 +509,7 @@ class NLZIETHandler(OIDCHandler):
             Logger.error("NLZIET.auth: Cannot remove device - no session key provided")
             return False
 
-        Logger.debug(f"NLZIET.auth: Removing device with key: {session_key[:20]}...")
+        Logger.debug("NLZIET.auth: Removing device")
 
         UriHandler.open(
             f"{API_ID_SESSION_REVOKE}/{session_key}",
@@ -602,7 +597,7 @@ class NLZIETHandler(OIDCHandler):
             if d.get("key") in new_keys:
                 raw_ts = d.get("updatedAt") or d.get("createdAt") or ""
                 try:
-                    d["ref_ts"] = datetime.fromisoformat(raw_ts).timestamp()
+                    d["ref_ts"] = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).timestamp()
                     candidates.append(d)
                 except (ValueError, TypeError):
                     continue
@@ -614,7 +609,7 @@ class NLZIETHandler(OIDCHandler):
         drift = abs(best_device["ref_ts"] - ref_ts)
         if drift > DEVICE_SESSION_DRIFT_THRESHOLD:
             Logger.error(
-                f"NLZIET.auth: Candidate {best_device['key']} rejected "
+                "NLZIET.auth: Device session candidate rejected "
                 f"(drift: {drift:.0f}s > {DEVICE_SESSION_DRIFT_THRESHOLD}s limit).")
             return None
 
@@ -638,7 +633,6 @@ class NLZIETHandler(OIDCHandler):
         key = self._find_device_session_key(ref_ts) if ref_ts else None
         if key:
             self._save_device_session_key(key)
-            Logger.debug(f"NLZIET.auth: Device session key saved: {key}")
         else:
             Logger.warning(
                 "NLZIET.auth: Session key not saved — device cannot be deregistered on logoff")
@@ -679,7 +673,7 @@ class NLZIETHandler(OIDCHandler):
 
         device_auth = self._parse_device_auth_data(result)
         if device_auth is None:
-            Logger.error(f"NLZIET.auth: Invalid device flow response: {result!r}")
+            Logger.error("NLZIET.auth: Invalid device flow response")
             self._client_id = None
             return None
 
@@ -775,7 +769,6 @@ class NLZIETHandler(OIDCHandler):
         auth_code = self._extract_auth_code(page_redirect.url, state)
         if auth_code:
             Logger.info("NLZIET.auth: SSO session detected, extracting authorization code from callback")
-            Logger.debug(f"NLZIET.auth:  SSO authorization code: {auth_code[:10]}...")
             if not self._exchange_code(auth_code, verifier):
                 return "network_error"
 
@@ -832,7 +825,7 @@ class NLZIETHandler(OIDCHandler):
             Logger.debug(f"NLZIET.auth:  Response preview: {(login_response or '')[:500]}")
             return "invalid_credentials"
 
-        Logger.debug(f"NLZIET.auth: Received authorization code: {auth_code[:10]}...")
+        Logger.debug("NLZIET.auth: Received authorization code")
         if not self._exchange_code(auth_code, verifier):
             return "network_error"
 
@@ -932,11 +925,22 @@ class NLZIETHandler(OIDCHandler):
         token = self.refresh_access_token()
         if token:
             username = self._get_username_from_access_token(token)
-            Logger.debug(f"NLZIET.auth: Active authentication found for user {username!r}")
+            Logger.debug("NLZIET.auth: Active authentication found")
             return AuthenticationResult(username, existing_login=True, jwt=token)
+
+        if (self._refresh_token or self._id_token) and self.server_unreachable:
+            return AuthenticationResult("", error="network_error")
 
         Logger.debug("NLZIET.auth: No active authentication session")
         return AuthenticationResult("")
+
+
+    def reload_session(self) -> None:
+        """ Pick up a login or token that another process stored. """
+
+        self._client_id = (
+            AddonSettings.get_setting(AUTH_CLIENT_ID_KEY, store=LOCAL) or DEVICE_CLIENT_ID)
+        self._load_tokens()
 
 
     def get_authentication_token(self) -> Optional[str]:

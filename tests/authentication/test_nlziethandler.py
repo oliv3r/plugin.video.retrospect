@@ -19,7 +19,7 @@ from resources.lib.authentication.authenticationhandler import DeviceAuthResult
 from resources.lib.authentication.authenticationresult import AuthenticationResult
 from resources.lib.helpers.jsonhelper import JsonHelper
 from resources.lib.logger import Logger
-from resources.lib.urihandler import UriHandler
+from resources.lib.urihandler import URI_STATUS_NETWORK_ERROR, UriHandler, UriStatus
 from resources.lib.addonsettings import AddonSettings, LOCAL
 from tests.authentication.nlziethandler_mocks import MOCK_INVALID_PASSWORD
 
@@ -136,22 +136,17 @@ class TestNLZIETAuthLive(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
 
-        # 1. Initialize Logger
         Logger.create_logger(None, str(cls), min_log_level=0)
 
-        # 2. Initialize UriHandler
         UriHandler.create_uri_handler(ignore_ssl_errors=False)
 
-        # 3. Initialize Config and ensure addon_data directory exists
         from resources.lib.retroconfig import Config
         if not os.path.exists(Config.profileDir):
             os.makedirs(Config.profileDir, exist_ok=True)
             Logger.debug(f"Created profile directory: {Config.profileDir}")
 
-        # 4. Initialize handler
         cls.handler = NLZIETHandler()
 
-        # 5. Load credentials
         cls.username = os.getenv('NLZIET_USERNAME')
         cls.password = os.getenv('NLZIET_PASSWORD')
 
@@ -803,11 +798,9 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
     def test_properties_correctness(self) -> None:
         """Verify NLZIET-specific OAuth2 properties are correctly configured."""
 
-        # Check scopes
         self.assertEqual(self.handler.scopes, ["openid", "api"],
                          "NLZIET scopes must be ['openid', 'api']")
 
-        # Check endpoints
         self.assertEqual(self.handler.device_authorization_endpoint,
                          "https://id.nlziet.nl/connect/deviceauthorization",
                          "Device auth endpoint incorrect")
@@ -816,7 +809,6 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
                          "https://id.nlziet.nl/connect/token",
                          "Token endpoint incorrect")
 
-        # Check client IDs based on flow mode
         web_handler = NLZIETHandler()
         web_handler._client_id = WEB_CLIENT_ID
         self.assertEqual(web_handler._client_id, "triple-web",
@@ -997,11 +989,11 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
         redirect_url = "https://mijn.nlziet.nl/callback-silent.html?code=fake_code&state=FIXED"
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  side_effect=_fake_open), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_inst, \
+             unittest.mock.patch.object(UriHandler, "last_status") as mock_status, \
              unittest.mock.patch("resources.lib.authentication.oidchandler.secrets.token_urlsafe",
                                  return_value="FIXED"):
-            mock_inst.return_value.status.url = redirect_url
-            mock_inst.return_value.status.error = False
+            mock_status.return_value.url = redirect_url
+            mock_status.return_value.error = False
             result = device_handler._get_account_access_token()
 
         self.assertEqual(result, "mock_account_token")
@@ -1025,11 +1017,11 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
         redirect_url = "https://mijn.nlziet.nl/callback-silent.html?code=fake_code&state=FIXED"
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  side_effect=_fake_open), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_inst, \
+             unittest.mock.patch.object(UriHandler, "last_status") as mock_status, \
              unittest.mock.patch("resources.lib.authentication.oidchandler.secrets.token_urlsafe",
                                  return_value="FIXED"):
-            mock_inst.return_value.status.url = redirect_url
-            mock_inst.return_value.status.error = False
+            mock_status.return_value.url = redirect_url
+            mock_status.return_value.error = False
             device_handler._get_account_access_token()
 
         self.assertEqual(len(authorize_urls), 1)
@@ -1165,7 +1157,7 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
         self.handler._access_token = MOCK_ACCESS_TOKEN
 
         with unittest.mock.patch.object(
-            self.handler, "_token_exchange_request", return_value=None
+            self.handler, "_fetch_tokens", return_value=None
         ):
             result = self.handler.set_profile_claim("any-profile-id")
 
@@ -1182,8 +1174,9 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
         original_token = MOCK_ACCESS_TOKEN
 
         wrong_profile_id = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
-        with unittest.mock.patch.object(self.handler, "_token_exchange_request",
-                                        return_value={}):
+        with unittest.mock.patch.object(self.handler, "_fetch_tokens",
+                                        return_value={"access_token": "new"}), \
+                unittest.mock.patch.object(self.handler, "decode_token", return_value={}):
             result = self.handler.set_profile_claim(wrong_profile_id)
 
         self.assertFalse(result)
@@ -1199,10 +1192,10 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
         self.handler._access_token = MOCK_ACCESS_TOKEN
         original_token = MOCK_ACCESS_TOKEN
 
-        with unittest.mock.patch.object(
-            self.handler, "_token_exchange_request",
-            return_value={"profileId": ["wrong-type"]}
-        ):
+        with unittest.mock.patch.object(self.handler, "_fetch_tokens",
+                                        return_value={"access_token": "new"}), \
+                unittest.mock.patch.object(self.handler, "decode_token",
+                                           return_value={"profileId": ["wrong-type"]}):
             result = self.handler.set_profile_claim("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF")
 
         self.assertFalse(result)
@@ -1218,17 +1211,15 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
         self.handler._access_token = MOCK_ACCESS_TOKEN
         self.handler._refresh_token = "old-refresh"
 
-        # _token_exchange_request already saved the new token internally, but
-        # set_profile_claim must not call _save_tokens again on mismatch.
-        # We mock it to return claims for a different profile — state is unchanged.
-        wrong_profile_id = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
-        with unittest.mock.patch.object(
-            self.handler, "_token_exchange_request",
-            return_value={"profileId": MOCK_PROFILE_ID}
-        ):
-            result = self.handler.set_profile_claim(wrong_profile_id)
+        with unittest.mock.patch.object(self.handler, "_fetch_tokens",
+                                        return_value={"access_token": "new"}), \
+                unittest.mock.patch.object(self.handler, "decode_token",
+                                           return_value={"profileId": MOCK_PROFILE_ID}):
+            result = self.handler.set_profile_claim("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF")
 
         self.assertFalse(result)
+        self.assertEqual(self.handler._access_token, MOCK_ACCESS_TOKEN)
+        self.assertEqual(self.handler._refresh_token, "old-refresh")
 
 
     def test_set_profile_claim_uses_handler_client_and_minimal_scope(self) -> None:
@@ -1240,13 +1231,13 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
         self.handler._access_token = MOCK_ACCESS_TOKEN
 
         captured: list = []
-        original = self.handler._token_exchange_request
+        original = self.handler._fetch_tokens
 
         def capture_data(data: dict, headers: Optional[dict] = None) -> Optional[dict]:
             captured.append(data)
             return original(data, headers=headers)
 
-        with unittest.mock.patch.object(self.handler, "_token_exchange_request",
+        with unittest.mock.patch.object(self.handler, "_fetch_tokens",
                                         side_effect=capture_data):
             self.handler.set_profile_claim(MOCK_PROFILE_ID)
 
@@ -1273,7 +1264,7 @@ class TestNLZIETAuthMocked(TestNLZIETAuthLive):
             captured_headers.append(headers or {})
             return None
 
-        with unittest.mock.patch.object(self.handler, "_token_exchange_request",
+        with unittest.mock.patch.object(self.handler, "_fetch_tokens",
                                         side_effect=capture_headers):
             self.handler.set_profile_claim(MOCK_PROFILE_ID)
 
@@ -1531,10 +1522,9 @@ class TestNlzietPollDeviceFlow(unittest.TestCase):
             self, mock_open: unittest.mock.MagicMock) -> None:
         """_device_access_token_request() returns 'error' when UriHandler reports a network failure."""
 
-        from resources.lib.urihandler import UriStatus
         mock_open.return_value = ""
-        with unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status = UriStatus(
+        with unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value = UriStatus(
                 code=0, url="", error=True, reason="timeout")
             result = self.handler._device_access_token_request("device_code_123")
 
@@ -1687,13 +1677,12 @@ class TestNlzietSaveAndClearTokens(unittest.TestCase):
     def test_request_token_returns_false_on_error_status(self) -> None:
         """_request_token() returns False when UriHandler reports an HTTP error status."""
 
-        from resources.lib.urihandler import UriStatus
         error_status = UriStatus(code=400, url=self.handler.token_endpoint,
                                  error=True, reason="Bad Request")
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  return_value='{"error":"invalid_grant"}'), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status = error_status
+             unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value = error_status
             result = self.handler._request_token({"grant_type": "refresh_token",
                                                   "refresh_token": "stale"})
         self.assertFalse(result)
@@ -1701,14 +1690,13 @@ class TestNlzietSaveAndClearTokens(unittest.TestCase):
     def test_request_token_returns_false_on_error_body(self) -> None:
         """_request_token() returns False when the server returns an OAuth2 error body."""
 
-        from resources.lib.urihandler import UriStatus
         ok_status = UriStatus(code=200, url=self.handler.token_endpoint,
                               error=False, reason="OK")
         error_body = '{"error":"invalid_grant","error_description":"Token has been revoked"}'
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  return_value=error_body), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status = ok_status
+             unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value = ok_status
             result = self.handler._request_token({"grant_type": "refresh_token",
                                                   "refresh_token": "stale"})
         self.assertFalse(result)
@@ -1716,14 +1704,13 @@ class TestNlzietSaveAndClearTokens(unittest.TestCase):
     def test_request_token_returns_false_on_invalid_jwt(self) -> None:
         """_request_token() returns False when access_token in response is not a valid JWT."""
 
-        from resources.lib.urihandler import UriStatus
         ok_status = UriStatus(code=200, url=self.handler.token_endpoint,
                               error=False, reason="OK")
         bad_body = '{"access_token":"not-a-jwt","token_type":"Bearer","expires_in":3600}'
         with unittest.mock.patch("resources.lib.urihandler.UriHandler.open",
                                  return_value=bad_body), \
-             unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status = ok_status
+             unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value = ok_status
             result = self.handler._request_token({"grant_type": "refresh_token",
                                                   "refresh_token": "stale"})
         self.assertFalse(result)
@@ -1875,12 +1862,10 @@ class TestNlzietStartDeviceFlow(unittest.TestCase):
         self.handler = _make_nlziet_handler(device_flow=True)
         self._patch_token = unittest.mock.patch.object(
             self.handler, "_get_account_access_token", return_value=None)
-        self._patch_uri_handler = unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
+        self._patch_uri_handler = unittest.mock.patch.object(UriHandler, "last_status")
         self._patch_token.start()
         mock_uri_handler = self._patch_uri_handler.start()
-        mock_uri_handler.return_value = unittest.mock.MagicMock(
-            status=unittest.mock.MagicMock(error=False, code=200, reason="OK")
-        )
+        mock_uri_handler.return_value = UriStatus(code=200, url="", error=False, reason="OK")
 
     def tearDown(self) -> None:
         self._patch_token.stop()
@@ -1936,6 +1921,79 @@ class TestNlzietStartDeviceFlow(unittest.TestCase):
         self.assertEqual(result.user_code, "AB12")
 
 
+class TestNlzietOutage(unittest.TestCase):
+    """Tests that an unreachable server is not mistaken for a rejected login."""
+
+    def setUp(self) -> None:
+        self.handler = _make_nlziet_handler()
+        self.handler._access_token = "access"
+        self.handler._refresh_token = "refresh"
+        self.handler._id_token = "id"
+        self.handler._access_token_expires_at = int(time.time()) - 10
+        for patcher in (
+                unittest.mock.patch.object(AddonSettings, "set_setting"),
+                unittest.mock.patch.object(UriHandler, "open", return_value="")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
+    @staticmethod
+    def _status(code: int) -> Any:
+        return unittest.mock.patch.object(
+            UriHandler, "last_status",
+            return_value=UriStatus(code=code, url="", error=True, reason="failed"))
+
+
+    def test_outage_keeps_the_login(self) -> None:
+        """SUCCESS → tokens survive a network error or a failing server."""
+
+        for code in (URI_STATUS_NETWORK_ERROR, 503):
+            for refresh_token in ("refresh", ""):
+                with self.subTest(code=code, refresh_token=refresh_token), self._status(code):
+                    self.handler._refresh_token = refresh_token
+                    result = self.handler.active_authentication()
+
+                    self.assertFalse(result.logged_on)
+                    self.assertEqual(result.error, "network_error")
+                    self.assertEqual(self.handler._refresh_token, refresh_token)
+                    self.assertEqual(self.handler._id_token, "id")
+
+
+    def test_rejection_clears_the_login(self) -> None:
+        """SUCCESS → tokens that the server rejects are removed."""
+
+        with self._status(400):
+            result = self.handler.active_authentication()
+
+        self.assertFalse(result.logged_on)
+        self.assertIsNone(result.error)
+        self.assertFalse(self.handler._refresh_token)
+        self.assertFalse(self.handler._id_token)
+
+
+    def test_outage_uses_a_token_that_is_still_valid(self) -> None:
+        """SUCCESS → a token within its refresh margin is used when refreshing fails."""
+
+        self.handler._access_token_expires_at = int(time.time()) + 60
+        with self._status(URI_STATUS_NETWORK_ERROR):
+            self.assertEqual(self.handler.refresh_access_token(), "access")
+
+
+    def test_reload_session_picks_up_another_login(self) -> None:
+        """SUCCESS → a login stored by another process replaces the current one."""
+
+        stored = {
+            AUTH_CLIENT_ID_KEY: WEB_CLIENT_ID,
+            f"nlziet_oauth2_{WEB_CLIENT_ID}_access_token": "other",
+        }
+        with unittest.mock.patch.object(
+                AddonSettings, "get_setting", side_effect=lambda key, **_: stored.get(key)):
+            self.handler.reload_session()
+
+        self.assertEqual(self.handler._client_id, WEB_CLIENT_ID)
+        self.assertEqual(self.handler._access_token, "other")
+
+
 class TestNlzietSetProfileClaimCaseInsensitive(unittest.TestCase):
     """Unit tests for set_profile_claim() profileId case-insensitive matching."""
 
@@ -1985,8 +2043,8 @@ class TestNlzietWebFormLogin(unittest.TestCase):
         from tests.authentication.nlziethandler_mocks import MOCK_LOGIN_PAGE_HTML
 
         mock_open.return_value = MOCK_LOGIN_PAGE_HTML.format(return_url="")
-        with unittest.mock.patch("resources.lib.urihandler.UriHandler.instance") as mock_instance:
-            mock_instance.return_value.status.url = "https://id.nlziet.nl/account/login?foo=bar"
+        with unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status") as mock_status:
+            mock_status.return_value.url = "https://id.nlziet.nl/account/login?foo=bar"
 
             result = self.handler._web_form_login("user@example.com", "pass")
 
