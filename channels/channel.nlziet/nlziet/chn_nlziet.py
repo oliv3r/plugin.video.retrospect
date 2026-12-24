@@ -5,7 +5,7 @@ import json
 import time
 import xbmc
 
-from typing import ClassVar, Dict, List, Optional, final
+from typing import ClassVar, Dict, List, Optional, Tuple, final
 
 from resources.lib import chn_class
 from resources.lib.addonsettings import AddonSettings, LOCAL
@@ -20,16 +20,12 @@ from resources.lib.urihandler import UriHandler
 from resources.lib.xbmcwrapper import XbmcWrapper
 
 
-# App identification headers sent with every API request (auth + content).
-# Values are faked to match the expected API client — not real app versions;
-# these were current at implementation time (2025-06).
+# NLZIET only accepts its own clients, so these are the names and versions of its apps.
 NLZIET_APP_NAME = "AndroidTv"
 NLZIET_APP_VERSION = "5.65.5"
 NLZIET_WEB_NAME = "WebApp"
 NLZIET_WEB_VERSION = "6.1.25"
 
-# Device identification headers — we don't run on real Android hardware,
-# so brand/model/platform are "unknown".
 NLZIET_BRAND_NAME = "unknown"
 NLZIET_MODEL_NAME = "unknown"
 NLZIET_PLATFORM_VERSION = "unknown"
@@ -184,7 +180,7 @@ class Channel(chn_class.Channel):
 
     # -- Content parsers ---------------------------------------------------
 
-    def get_initial_folder_items(self, data: str) -> tuple[str, list[MediaItem]]:
+    def get_initial_folder_items(self, data: str) -> Tuple[str, List[MediaItem]]:
         """
         Populate the main entry list for this channel.
 
@@ -193,7 +189,7 @@ class Channel(chn_class.Channel):
         :return: A tuple of the data and a list of MediaItems.
         """
 
-        items: list[MediaItem] = []
+        items: List[MediaItem] = []
 
         return data, items
 
@@ -281,14 +277,13 @@ class Channel(chn_class.Channel):
 
         profile_id = self._get_profile_id()
         if profile_id:
-            # Fast path: if the current token already carries this profile's
-            # claim (token was not refreshed since last run), skip the extra
-            # grant round-trip entirely.
             if self._handler.token_profile_id == profile_id:
                 Logger.debug(f"NLZIET: Token already scoped to profile {profile_id}, skipping claim")
                 return True
             if self._handler.set_profile_claim(profile_id):
                 return True
+            if self._handler.server_unreachable:
+                return False
             Logger.warning(f"NLZIET: Stored profile {profile_id!r} is no longer valid; re-selecting")
             self._clear_profile_id()
 
@@ -374,7 +369,8 @@ class Channel(chn_class.Channel):
         if self._select_profile():
             return True
 
-        self.log_off()
+        if not self._handler.server_unreachable:
+            self.log_off()
         return False
 
 
@@ -394,29 +390,8 @@ class Channel(chn_class.Channel):
         """
         Sync the channel's shared config from the API.
 
-        Almost everything NLZIET-side needs a session, so appconfig is
-        always fetched with ``_request_headers`` (auth if we have it).
-        A 401 here means the stored access token is dead — reading it
-        raw via ``authentication_headers`` does not refresh it. That is
-        an authentication problem, not a service outage, and has a known
-        fix: recover the session via the authenticator (silent token
-        refresh first, falling back to a full device-flow
-        re-authentication if the refresh token is also dead) and retry
-        once. This is distinct from a network/5xx failure below, which
-        has no automated fix and is left to the caller's retry policy.
-
-        :param allow_interactive_login: Whether a 401 may trigger the
-                                        authenticator's full recovery
-                                        cascade, including an interactive
-                                        device-flow prompt. Must be
-                                        ``False`` when called from the
-                                        headless background service
-                                        (``service_update``) — there is
-                                        no user present to complete a
-                                        device-flow prompt there.
-
-        Repeated failure resets the poll interval; last-known block/update state is
-        preserved rather than cleared, since we can't verify it changed.
+        :param allow_interactive_login: Whether the user may be asked to log in
+                                        again when the session was rejected.
 
         :return: - ``True`` on success,
                  - ``False`` on any auth, network, or parse failure.
@@ -483,12 +458,6 @@ class Channel(chn_class.Channel):
     def service_update(self) -> None:
         """ Periodic background callback. """
 
-        # The plugin process may have renewed the tokens since the last run.
-        self._handler._load_tokens()
-
-        # allow_interactive_login stays False (the default): this runs in the
-        # headless background service, with no user present to complete a
-        # device-flow prompt if the session is dead. active_authentication()
-        # below still attempts a silent refresh.
+        self._handler.reload_session()
         self._sync_appconfig()
         self._authenticator.active_authentication()

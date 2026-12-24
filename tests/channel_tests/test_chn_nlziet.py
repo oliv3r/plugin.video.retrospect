@@ -5,7 +5,7 @@ import time
 import sys
 import unittest
 from typing import Any, Dict, Optional
-from unittest.mock import PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 
 import xbmcgui as _xbmcgui
@@ -1136,7 +1136,7 @@ class TestNlzietChannelUnit(ChannelTest):
 
         error_status = UriStatus(code=0, url=None, error=True, reason="fail")
         with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
-             patch.object(UriHandler.instance(), "status", error_status, create=True):
+             patch("resources.lib.urihandler.UriHandler.last_status", return_value=error_status):
             result = self.channel._list_profiles()
         self.assertEqual(result, [])
 
@@ -1360,6 +1360,22 @@ class TestNlzietChannelUnit(ChannelTest):
         self.assertFalse(result)
 
     # -- log_on: select_profile failure → log_off ---------
+
+    def test_outage_during_profile_selection_keeps_login_and_profile(self) -> None:
+        """SUCCESS → an unreachable server does not log off or forget the profile."""
+
+        outage = UriStatus(code=-1, url=None, error=True, reason="fail")
+        with patch.object(self.channel._authenticator, "log_on",
+                          return_value=MagicMock(logged_on=True, existing_login=True)), \
+                patch.object(self.channel, "_get_profile_id", return_value="stored-id"), \
+                patch.object(self.channel, "_clear_profile_id") as mock_clear, \
+                patch.object(self.channel._handler, "set_profile_claim", return_value=False), \
+                patch.object(self.channel, "log_off") as mock_log_off, \
+                patch("resources.lib.urihandler.UriHandler.last_status", return_value=outage):
+            self.assertFalse(self.channel.log_on())
+        mock_clear.assert_not_called()
+        mock_log_off.assert_not_called()
+
 
     def test_log_on_select_profile_fails_logs_off_returns_false(self) -> None:
         """log_on() calls log_off and returns False when profile selection fails."""
