@@ -2734,13 +2734,15 @@ class TestNlzietChannelUnit(ChannelTest):
 
 
     def test_metadata_broadcast_date(self) -> None:
-        """SUCCESS → broadcastedAt is parsed and applied via _apply_broadcast_date."""
+        """SUCCESS → the date is found under both names that the API uses for it."""
 
-        item = MediaItem("test", "http://example.com")
-        content = {"broadcastedAt": "2026-02-19T20:30:00+01:00", "image": {}, "logo": {}}
-        with patch.object(self.channel, "_apply_broadcast_date") as mock_apply:
-            self.channel._set_vod_metadata(item, content)
-        mock_apply.assert_called_once_with(item, "2026-02-19T20:30:00+01:00")
+        for key in ("broadcastedAt", "broadcastAt"):
+            with self.subTest(key=key):
+                item = MediaItem("test", "http://example.com")
+                content = {key: "2026-02-19T20:30:00+01:00", "image": {}, "logo": {}}
+                with patch.object(self.channel, "_apply_broadcast_date") as mock_apply:
+                    self.channel._set_vod_metadata(item, content)
+                mock_apply.assert_called_once_with(item, "2026-02-19T20:30:00+01:00")
 
 
     def test_metadata_null_fields(self) -> None:

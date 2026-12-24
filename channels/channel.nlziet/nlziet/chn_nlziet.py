@@ -75,14 +75,9 @@ API_V9_SEARCH = (
     "&contentType=Series"
 )
 API_V9_SEARCH_BASE = "/v9/search?"
-API_V9_SEASON_ALL_EPISODES = (
-    "/v9/series/{}/episodes"
-    "?seasonId={}"
-    "&limit=400"
-)
 API_V9_SERIES_EPISODES = (
     "/v9/series/{}/episodes"
-    "?limit=100"
+    "?limit=400"
     "&offset=0"
 )
 API_V9_SERIES_PLAY = "/v9/series/{}/play"
@@ -90,7 +85,7 @@ API_V9_SERIES_BASE = "/v9/series/"
 API_V9_SERIES_SEASON_EPISODES = (
     "/v9/series/{}/episodes"
     "?seasonId={}"
-    "&limit=100"
+    "&limit=400"
     "&offset=0"
 )
 API_V9_TRACKED_SERIES = "/v9/trackedseries"
@@ -1281,7 +1276,6 @@ class Channel(chn_class.Channel):
         if comp_type == "PersonalizedProgramLocationsLive":
             item.isLive = True
             item.dontGroup = True
-            # The current programmes change, so Kodi should not show an old copy of the list.
             item.cacheToDisc = False
         item.complete = True
         item.HttpHeaders = self._nlziet_headers
@@ -1373,12 +1367,7 @@ class Channel(chn_class.Channel):
         """
         Preprocessor for ``/v9/series/{id}/episodes`` URLs.
 
-        Reads the series title and season number stored in the parent
-        season folder's metaData (set by :meth:`extract_series_data`) and
-        caches them on this instance so :meth:`create_episode_item` can
-        populate ``tv_show_title`` for Up Next and fall back to the real
-        season number when an episode's own numbering text doesn't carry
-        one (e.g. the plain "Afl. <n>" format has no season component).
+        Takes the series title and season number from the selected season.
 
         :param data: Raw JSON response, passed through unchanged.
 
@@ -1422,13 +1411,6 @@ class Channel(chn_class.Channel):
         item.isGeoLocked = True
         item.dontGroup = True
 
-        # No season/episode number is parsed from episode text here. The
-        # API's numbering text is unreliable (absent, inconsistent between
-        # captures, or in a dozen different formats — "S1:A6", "Afl. 4",
-        # bare specials, ...), so _normalize_episode_sequence() assigns the
-        # season/episode numbers from the order of the list instead, using
-        # the real season number carried by the season folder (see
-        # extract_series_title()).
         subtitle = content.get("subtitle") or ""
         if subtitle and subtitle != title:
             item.metaData["nlziet:subtitle"] = subtitle
@@ -1457,20 +1439,9 @@ class Channel(chn_class.Channel):
 
     def _normalize_episode_sequence(self, data: Any, items: List[MediaItem]) -> List[MediaItem]:
         """
-        Assign season/episode numbers purely from API response order.
+        Put the episodes oldest-first and number them by their position.
 
-        NLZIET's episode numbering text is not trustworthy as a source of
-        truth — it's absent as often as not, inconsistent between captures
-        of the very same episode, and shows up in a handful of different
-        formats depending on the show. The API's array order is reliable,
-        but most series are listed newest-first.
-
-        So instead of trying to parse a number out of unreliable text, the
-        list is put oldest-first and then simply numbered by its position
-        (1-based), using the real season number carried by the season folder
-        (see extract_series_title()). This guarantees Kodi's episode sort
-        reproduces the intended episode sequence for every show regardless
-        of its numbering-text quirks.
+        NLZIET's own episode numbers are often missing or wrong, its order is not.
 
         :param data:  Unused; required by the post-processor signature.
         :param items: The items produced by the parser/creator, in API order.
@@ -1580,11 +1551,7 @@ class Channel(chn_class.Channel):
         """
         Extract a season number from a season title.
 
-        Handles a bare numeric title (``"5"``) and a prefixed one
-        (``"Seizoen 6 - Zomer 2026"``). When neither matches, falls back
-        to the season's chronological position (1 = oldest) rather than
-        a constant — a constant would collide with real season numbers
-        for every other season in the same series.
+        Handles titles like ``"5"`` and ``"Seizoen 6 - Zomer 2026"``.
 
         :param title:    The season's ``title`` field from the API.
         :param position: 1-based chronological position (1 = oldest),
@@ -1629,19 +1596,14 @@ class Channel(chn_class.Channel):
 
         series_id = series_content.get("id", "")
         series_title = series_content.get("title", "")
-        # API returns seasons newest-first; reverse so seasons[0] = oldest
-        # (used by shortcuts) and present newest-first to the user below.
-        seasons = list(reversed(series_content.get("seasons", [])))
+        seasons_newest_first = series_content.get("seasons") or []
+        seasons = list(reversed(seasons_newest_first))
 
         items: List[MediaItem] = []
         if seasons:
-            # seasons[] is chronological (oldest-first) at this point;
-            # position 1 = oldest, used as a season-number fallback when a
-            # season's own title carries no parseable number.
             season_positions = {s.get("id"): idx + 1 for idx, s in enumerate(seasons)}
 
-            # Present newest season first in the folder listing.
-            for season in reversed(seasons):
+            for season in seasons_newest_first:
                 season_id = season.get("id")
                 season_title = season.get("title", "")
                 if not season_id:
@@ -1659,16 +1621,13 @@ class Channel(chn_class.Channel):
                 folder.metaData["nlziet:season_number"] = season_number
                 items.append(folder)
         else:
-            # Seasonless series — fetch episodes directly to avoid an
-            # intermediate folder that just duplicates the series name.
             url = self._prefix_urls(API_V9_SERIES_EPISODES.format(series_id))
             episodes_item = MediaItem(series_title, url, media_type=mediatype.VIDEO)
             episodes_item.metaData["nlziet:series_title"] = series_title
             episodes = self.process_folder_list(episodes_item)
-            items.extend(episodes)
+            items.extend(episodes or [])
 
         shortcuts = self._build_episode_shortcuts(series_id, seasons)
-        # Return empty data so the parser does not run again.
         return "", shortcuts + items
 
 
@@ -1707,11 +1666,6 @@ class Channel(chn_class.Channel):
                                  seasons: List[dict]) -> List[MediaItem]:
         """
         Build Continue / Most Recent / Oldest episode shortcut items.
-
-        Runs the continue-item and season-episode fetches concurrently:
-        each is an independent HTTP round-trip, and this method blocks the
-        series-detail folder listing until they all return, so serialising
-        them would multiply worst-case latency by up to three.
 
         :param series_id: The series ID.
         :param seasons:   Season dicts from the series detail response,
@@ -1835,7 +1789,7 @@ class Channel(chn_class.Channel):
         if not season_id:
             return []
 
-        url = self._prefix_urls(API_V9_SEASON_ALL_EPISODES.format(series_id, season_id))
+        url = self._prefix_urls(API_V9_SERIES_SEASON_EPISODES.format(series_id, season_id))
         data = UriHandler.open(url, additional_headers=self._request_headers, no_cache=True)
         status = UriHandler.last_status()
         if status.error or not data:
@@ -1968,7 +1922,8 @@ class Channel(chn_class.Channel):
         if duration:
             item.set_info_label(MediaItem.LabelDuration, Channel._parse_duration(duration))
 
-        self._apply_broadcast_date(item, content.get("broadcastedAt"))
+        self._apply_broadcast_date(
+            item, content.get("broadcastedAt") or content.get("broadcastAt"))
         self._apply_expire_date(item, content.get("availableUntil"))
 
 
