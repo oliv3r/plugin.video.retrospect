@@ -711,10 +711,10 @@ class TestOAuth2HandlerNetwork(unittest.TestCase):
         self.handler = _make_handler()
         from resources.lib.urihandler import UriStatus
         ok_status = UriStatus(code=200, url="", error=False, reason="OK")
-        instance_patcher = unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
-        self._mock_instance = instance_patcher.start()
-        self._mock_instance.return_value.status = ok_status
-        self.addCleanup(instance_patcher.stop)
+        status_patcher = unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
+        self._mock_status = status_patcher.start()
+        self._mock_status.return_value = ok_status
+        self.addCleanup(status_patcher.stop)
         decode_patcher = unittest.mock.patch.object(
             self.handler, "decode_token", return_value={"sub": "test"})
         decode_patcher.start()
@@ -799,10 +799,10 @@ class TestOAuth2HandlerDoTokenRefresh(unittest.TestCase):
         self.handler = _make_handler()
         from resources.lib.urihandler import UriStatus
         ok_status = UriStatus(code=200, url="", error=False, reason="OK")
-        instance_patcher = unittest.mock.patch("resources.lib.urihandler.UriHandler.instance")
-        self._mock_instance = instance_patcher.start()
-        self._mock_instance.return_value.status = ok_status
-        self.addCleanup(instance_patcher.stop)
+        status_patcher = unittest.mock.patch("resources.lib.urihandler.UriHandler.last_status")
+        self._mock_status = status_patcher.start()
+        self._mock_status.return_value = ok_status
+        self.addCleanup(status_patcher.stop)
         decode_patcher = unittest.mock.patch.object(
             self.handler, "decode_token", return_value={"sub": "test"})
         decode_patcher.start()

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from http import HTTPStatus
 import json
 import re
 import secrets
@@ -57,7 +58,7 @@ except ImportError:
 
 from resources.lib.addonsettings import AddonSettings, LOCAL
 from resources.lib.authentication.authenticationhandler import AuthenticationHandler
-from resources.lib.urihandler import UriHandler
+from resources.lib.urihandler import URI_STATUS_NETWORK_ERROR, UriHandler
 from resources.lib.helpers.jsonhelper import JsonHelper
 from resources.lib.logger import Logger
 
@@ -246,25 +247,12 @@ class OAuth2Handler(AuthenticationHandler, ABC):
     def _fetch_tokens(self, data: dict,
                       headers: Optional[dict] = None) -> Optional[dict]:
         """
-        Make a token request and return the validated response without saving.
-
-        Performs the HTTP POST, checks the response status, parses the JSON,
-        and validates that ``access_token`` is present and is a structurally
-        valid JWT.  Does **not** call :meth:`_save_tokens` — the caller
-        inspects the returned dict and commits state when ready.
-
-        When a non-``None`` dict is returned, ``tokens["access_token"]`` is
-        guaranteed to exist and be a decodable JWT — callers may use it
-        directly without further existence or structure checks.
-
-        This is the correct primitive for callers that need to verify
-        domain-specific claims before committing (e.g. a custom grant that
-        must embed a ``profileId`` before the new token replaces the old one).
+        Make a token request and return the response without saving it.
 
         :param data: The form data to post to the token endpoint.
         :param headers: Optional HTTP headers.
 
-        :return: - Parsed token response dict.
+        :return: - Parsed token response dict, with a decodable ``access_token``.
                  - ``None`` on any failure.
         """
 
@@ -287,8 +275,10 @@ class OAuth2Handler(AuthenticationHandler, ABC):
             return None
 
         if tokens.get("error"):
+            error = tokens["error"]
             description = tokens.get("error_description") or "no description"
-            Logger.error(f"OAuth2: Token response for {self.realm} has error: {tokens["error"]!r} - {description!r}")
+            Logger.error(f"OAuth2: Token response for {self.realm} has error: "
+                         f"{error!r} - {description!r}")
             return None
 
         if "access_token" not in tokens:
@@ -522,7 +512,19 @@ class OAuth2Handler(AuthenticationHandler, ABC):
         if self._refresh_token_grant():
             return self._access_token or None
 
+        if time.time() < self._access_token_expires_at:
+            return self._access_token or None
+
         return None
+
+
+    @property
+    def server_unreachable(self) -> bool:
+        """ Whether the last request failed without the server judging it. """
+
+        code = UriHandler.last_status().code
+        return (code == URI_STATUS_NETWORK_ERROR or
+                code >= HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
     def _get_access_token(self) -> Optional[str]:
