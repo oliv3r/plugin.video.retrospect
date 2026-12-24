@@ -341,7 +341,7 @@ class TestNlzietChannel(ChannelTest):
         with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
                 patch.object(self.channel._authenticator, "active_authentication"), \
                 patch.object(self.channel._authenticator, "log_on") as mock_log_on, \
-                patch.object(self.channel, "_report_epg_heartbeat"):
+                patch.object(self.channel, "_report_playback"):
             self.channel.service_update()
         mock_log_on.assert_not_called()
 

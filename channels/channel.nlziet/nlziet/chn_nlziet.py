@@ -8,7 +8,7 @@ import xbmc
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, final
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from resources.lib import chn_class, contenttype, mediatype
 from resources.lib.addonsettings import AddonSettings, LOCAL
@@ -22,6 +22,8 @@ from resources.lib.mediaitem import FolderItem, MediaItem, MediaStream
 from resources.lib.streams.mpd import Mpd
 from resources.lib.urihandler import UriHandler
 from resources.lib.xbmcwrapper import XbmcWrapper
+
+from playoutevents import PlayoutReporter, announce_stream
 
 
 _MS_PER_SECOND = 1000
@@ -51,6 +53,7 @@ API_V8_PROFILE = "/v8/profile"
 API_V9_EPG_LIVE = "/v9/epg/programlocations/live"
 API_V9_ITEM_DETAIL = "/v9/item/detail"
 API_V9_LIVE_HANDSHAKE = "/v9/stream/handshake"
+API_V9_PLAYOUT_EVENTS = "/v9/playoutevents/{}/{}"
 
 # NLZIET channel defaults
 APPCONFIG_HEARTBEAT_DEFAULT = 90  # seconds
@@ -59,9 +62,6 @@ APPCONFIG_SYNC_MAX_FAIL = 10      # consecutive failures before resetting to def
 APPCONFIG_INIT_RETRY_MAX = 3      # interactive retries shown to the user during init
 
 # EPG
-EPG_NOW_PLAYING_TYPE_LIVE    = "Live"
-EPG_NOW_PLAYING_TYPE_RESTART = "Restart"
-EPG_NOW_PLAYING_TYPE_REPLAY  = "Replay"
 EPG_PROGRAM_LOCATION_CURRENT = 0
 
 # Subscription feature strings that map to a premium (add-on package) item.
@@ -115,9 +115,6 @@ class Channel(chn_class.Channel):
     """
     In-process RAM cache mapping contentItemId → content dict from v9/item/detail.
     """
-
-    _now_playing: ClassVar[Optional[dict]] = None
-    """Currently playing item state, set by update_live_item; used by the heartbeat."""
 
 
     def __init__(self, channel_info: ChannelInfo) -> None:
@@ -182,6 +179,8 @@ class Channel(chn_class.Channel):
             requires_logon=True,
             updater=self.update_live_item,
         )
+
+        self._playout_reporter: PlayoutReporter = PlayoutReporter(self._send_playout_message)
 
         if self.is_service:
             if not self._sync_appconfig():
@@ -531,29 +530,29 @@ class Channel(chn_class.Channel):
 
     # -- Live channel items ------------------------------------------------
 
-    def _report_epg_heartbeat(self) -> None:
-        """ Playback progress to the heartbeat endpoint. """
+    @property
+    def _reports_progress(self) -> bool:
+        return self._get_setting("nlziet_report_progress") == "true"
 
-        if self._get_setting("nlziet_report_progress") != "true":
-            return
 
-        state = Channel._now_playing
-        if state is None:
-            return
+    def _report_playback(self) -> None:
+        if self._reports_progress:
+            self._playout_reporter.update()
 
-        player = xbmc.Player()
-        if not player.isPlaying():
-            Channel._now_playing = None
-            return
 
-        content_id = state["id"]
-        progress_ms = int(player.getTime() * _MS_PER_SECOND)
-        params = urlencode({"progress": progress_ms, "epgType": state["epg_type"]})
-        url = f"{API_CONTENT_URL}/heartbeat/epg/{content_id}?{params}"
-        UriHandler.open(url, additional_headers=self._request_headers, method="POST")
-        status = UriHandler.instance().status
+    def _send_playout_message(self, kind: str, message: Dict[str, Any]) -> None:
+        """
+        Send a playback report to NLZIET.
+
+        :param kind:     The kind of session, ``epg`` or ``vod``.
+        :param message:  The message to send.
+        """
+
+        url = self._prefix_urls(API_V9_PLAYOUT_EVENTS.format(kind, message["messageType"]))
+        UriHandler.open(url, json=message, additional_headers=self._request_headers, no_cache=True)
+        status = UriHandler.last_status()
         if status.error:
-            Logger.debug(f"NLZIET: Heartbeat POST failed for {url}: {status.code} {status.reason}")
+            Logger.warning(f"NLZIET: Playback report failed: {status.code} {status.reason}")
 
 
     def _report_stream_errors(self, name: str, errors: Any) -> None:
@@ -611,7 +610,8 @@ class Channel(chn_class.Channel):
 
 
     def _configure_drm_stream(self, url: str,
-                              manifest_update: bool = False) -> Optional[MediaStream]:
+                              manifest_update: bool = False,
+                              live_offset: int = 0) -> Optional[MediaStream]:
         """
         Fetch a stream descriptor from ``url`` and configure it for playback.
 
@@ -625,6 +625,7 @@ class Channel(chn_class.Channel):
                                      For live streams on pre-Omega Kodi only;
                                      Omega+ enables this automatically for
                                      dynamic DASH content.
+        :param int live_offset:      Seconds behind the live edge at which to start.
 
         :return: Configured stream, or ``None`` if the request or parse failed.
         """
@@ -674,6 +675,9 @@ class Channel(chn_class.Channel):
             manifest_update_params=manifest_update_params
         )
 
+        if self._reports_progress:
+            announce_stream(json_data.json, live_offset)
+
         return stream
 
 
@@ -710,7 +714,7 @@ class Channel(chn_class.Channel):
             if live_offset > 0:
                 stream_url += f"&startOffsetInSeconds={live_offset}"
 
-        stream = self._configure_drm_stream(stream_url, True)
+        stream = self._configure_drm_stream(stream_url, True, live_offset)
         if stream:
             if live_offset > 0:
                 stream.add_property(
@@ -719,12 +723,6 @@ class Channel(chn_class.Channel):
                 )
             item.streams.append(stream)
             item.complete = True
-
-        Channel._now_playing = {
-            "type": "epg",
-            "id": channel_id,
-            "epg_type": EPG_NOW_PLAYING_TYPE_RESTART if live_offset > 0 else EPG_NOW_PLAYING_TYPE_LIVE,
-        }
 
         return item
 
@@ -1023,4 +1021,11 @@ class Channel(chn_class.Channel):
         self._handler.reload_session()
         self._sync_appconfig()
         self._authenticator.active_authentication()
-        self._report_epg_heartbeat()
+        self._report_playback()
+
+
+    def service_playback_changed(self) -> None:
+        """ Report the change to NLZIET. """
+
+        self._handler.reload_session()
+        self._report_playback()
