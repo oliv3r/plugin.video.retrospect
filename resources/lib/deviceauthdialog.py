@@ -10,10 +10,10 @@ from typing import Any, Optional, Type
 import xbmc
 import xbmcgui
 
+from resources.lib.authentication.authenticationhandler import DeviceAuthResult
 from resources.lib.helpers.languagehelper import LanguageHelper
 from resources.lib.logger import Logger
 from resources.lib.retroconfig import Config
-from resources.lib.authentication.authenticationhandler import DeviceAuthResult
 
 
 ACTION_PREVIOUS_MENU = 10
@@ -181,7 +181,6 @@ class DeviceAuthDialog:
         self._start_time: Optional[float] = None
         self._stop_event = threading.Event()
 
-        # Kodi XML window -- __new__ validated args so this always succeeds.
         self.__dialog_wrapper = DeviceAuthDialog._WindowXMLDialogWrapper(self)
 
 
