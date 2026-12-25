@@ -1486,6 +1486,40 @@ class TestNlzietChannelUnit(ChannelTest):
             result = self.channel._get_server_time()
         self.assertEqual(result, 1234567890.0)
 
+
+    def test_personal_lists_are_requested_with_the_login(self) -> None:
+        """SUCCESS → personal lists use the token, skip the cache and are shown."""
+
+        for path in ("v9/continuation/continuewatching", "v9/trackedseries",
+                     "v9/trackedseries/newepisodes", "v9/watchlist"):
+            with self.subTest(path=path):
+                self._check_personal_list(f"{path}?limit=20&excludePreviews=true")
+
+
+    def _check_personal_list(self, url: str) -> None:
+        folder = self.channel._create_placement_item({
+            "type": "ItemTileList", "title": "Personal", "url": url})
+        login = MagicMock(logged_on=True, existing_login=True)
+        with patch.object(self.channel._authenticator, "log_on", return_value=login), \
+                patch.object(self.channel, "_select_profile", return_value=True), \
+                patch.object(type(self.channel._authenticator), "authentication_headers",
+                             new_callable=PropertyMock,
+                             return_value={"Authorization": "Bearer token"}), \
+                patch.object(type(self.channel), "loggedOn", new_callable=PropertyMock,
+                             return_value=True), \
+                patch("resources.lib.urihandler.UriHandler.open", return_value=json.dumps(
+                    {"data": [{"content": {"id": "1", "type": "Episode", "title": "Show"}}]}
+                )) as mock_open:
+            items = self.channel.process_folder_list(folder)
+        self.assertEqual([item.name for item in items], ["Show"])
+        headers = mock_open.call_args[1]["additional_headers"]
+        self.assertEqual(headers["Authorization"], "Bearer token")
+        self.assertIn("Nlziet-AppName", headers)
+        self.assertTrue(mock_open.call_args[1]["no_cache"])
+        self.assertFalse(folder.cacheToDisc)
+        self.assertFalse(folder.HttpHeaders)
+
+
     # -- create_iptv_epg ---------------------------------------------------
 
     def test_create_iptv_epg_queries_the_default_day_range(self) -> None:

@@ -56,7 +56,7 @@ API_V8_PROFILE = "/v8/profile"
 API_V8_SERIES_BASE = "/v8/series/"
 
 # V9 API
-API_V9_CONTINUE_WATCHING = "/v9/continueWatching"
+API_V9_CONTINUE_WATCHING = "/v9/continuation/continuewatching"
 API_V9_EPG_DATE = "/v9/epg/programlocations"
 API_V9_EPG_LIVE = "/v9/epg/programlocations/live"
 API_V9_ITEM_DETAIL = "/v9/item/detail"
@@ -98,6 +98,7 @@ API_V9_VOD_HANDSHAKE = (
     "&playerName={}"
 )
 API_V9_WATCH_IN_ADVANCE = "/v9/watchinadvance"
+API_V9_WATCHLIST = "/v9/watchlist"
 
 # NLZIET channel defaults
 APPCONFIG_HEARTBEAT_DEFAULT = 90  # seconds
@@ -266,6 +267,16 @@ class Channel(chn_class.Channel):
 
         self._add_data_parser(
             self._prefix_urls(API_V9_TRACKED_SERIES),
+            creator=self.create_vod_item,
+            json=True,
+            name="Tracked series",
+            parser=["data"],
+            requires_logon=True,
+            updater=self.update_vod_item,
+        )
+
+        self._add_data_parser(
+            self._prefix_urls(API_V9_WATCHLIST),
             creator=self.create_vod_item,
             json=True,
             name="Watchlist",
@@ -1217,6 +1228,10 @@ class Channel(chn_class.Channel):
     })
 
 
+    _PERSONAL_LISTS: ClassVar[Tuple[str, ...]] = (
+        API_V9_CONTINUE_WATCHING, API_V9_TRACKED_SERIES, API_V9_WATCHLIST)
+
+
     def get_explore_items(self, data: str) -> Tuple[str, List[MediaItem]]:
         """
         Create folder items for an explore category page.
@@ -1277,8 +1292,11 @@ class Channel(chn_class.Channel):
             item.isLive = True
             item.dontGroup = True
             item.cacheToDisc = False
+        elif any(path in item.url for path in Channel._PERSONAL_LISTS):
+            # The framework only skips its HTTP cache of an hour for live folders.
+            item.isLive = True
+            item.cacheToDisc = False
         item.complete = True
-        item.HttpHeaders = self._nlziet_headers
         return item
 
 
@@ -1301,7 +1319,6 @@ class Channel(chn_class.Channel):
             item = FolderItem(title, url, content_type=contenttype.TVSHOWS)
             item.dontGroup = True
             item.complete = True
-            item.HttpHeaders = self._nlziet_headers
             items.append(item)
         return items
 
@@ -1359,7 +1376,6 @@ class Channel(chn_class.Channel):
                 item.set_season_info(int(match.group(1)), int(match.group(2)))
 
         self._set_vod_metadata(item, content)
-        item.HttpHeaders = self._nlziet_headers
         return item
 
 
@@ -1417,7 +1433,6 @@ class Channel(chn_class.Channel):
         item.metaData["nlziet:broadcast_at"] = content.get("broadcastAt") or ""
 
         self._set_vod_metadata(item, content)
-        item.HttpHeaders = self._nlziet_headers
         return item
 
 
@@ -1542,7 +1557,6 @@ class Channel(chn_class.Channel):
             item.dontGroup = True
 
         self._set_vod_metadata(item, content)
-        item.HttpHeaders = self._nlziet_headers
         return item
 
 
@@ -1770,7 +1784,6 @@ class Channel(chn_class.Channel):
         item.isGeoLocked = True
         item.dontGroup = True
         self._set_vod_metadata(item, content)
-        item.HttpHeaders = self._nlziet_headers
         return item
 
 
@@ -1815,7 +1828,6 @@ class Channel(chn_class.Channel):
             item.dontGroup = True
             item.metaData["nlziet:ep_title"] = subtitle
             self._set_vod_metadata(item, content)
-            item.HttpHeaders = self._nlziet_headers
             broadcast_at = content.get("broadcastAt") or ""
             result.append((broadcast_at, item))
 
@@ -2120,6 +2132,7 @@ class Channel(chn_class.Channel):
                 XbmcWrapper.show_dialog(self.channelName, welcome.replace("{0}", str(display_name)))
 
         if self._select_profile():
+            self.httpHeaders = self._request_headers
             return True
 
         if not self._handler.server_unreachable:
