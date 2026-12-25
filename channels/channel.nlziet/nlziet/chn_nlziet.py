@@ -3,8 +3,10 @@
 
 import json
 import re
+import sys
 import time
 import xbmc
+import xbmcplugin
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -404,6 +406,21 @@ class Channel(chn_class.Channel):
 
 
     # -- Content parsers ---------------------------------------------------
+
+    def process_folder_list(self, parent_item: Optional[MediaItem] = None) -> List[MediaItem]:
+        """
+        Get the child items of an item, shown in the order of NLZIET.
+
+        :param parent_item: The selected item, or ``None`` for the main list.
+
+        :return: The child items.
+        """
+
+        # Kodi uses the first sort method that is added as the default.
+        xbmcplugin.addSortMethod(handle=int(sys.argv[1]),
+                                 sortMethod=xbmcplugin.SORT_METHOD_UNSORTED)
+        return super().process_folder_list(parent_item)
+
 
     def get_initial_folder_items(self, data: str) -> Tuple[str, List[MediaItem]]:
         """

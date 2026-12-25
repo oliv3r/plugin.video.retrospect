@@ -7,6 +7,8 @@ import unittest
 from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import pytest
+import xbmcplugin
 
 import xbmcgui as _xbmcgui
 if not hasattr(_xbmcgui, "WindowXMLDialog"):
@@ -22,6 +24,13 @@ from resources.lib.urihandler import UriHandler, UriStatus
 from resources.lib.authentication.nlziethandler import DEVICE_FLOW_USER_AGENT
 from .channeltest import ChannelTest
 from tests.channel_tests.nlziet_mocks import MOCK_APPCONFIG_RESPONSE, MOCK_EPG_LIVE_RESPONSE
+
+
+@pytest.fixture(autouse=True)
+def _plugin_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ Run as if Kodi opened a list of the add-on. """
+
+    monkeypatch.setattr(sys, "argv", ["plugin://plugin.video.retrospect/", "1", ""])
 
 
 class TestNlzietChannel(ChannelTest):
@@ -1521,6 +1530,24 @@ class TestNlzietChannelUnit(ChannelTest):
 
 
     # -- create_iptv_epg ---------------------------------------------------
+
+    def test_lists_are_shown_in_the_order_of_nlziet(self) -> None:
+        """SUCCESS → unsorted is added before the framework adds its sort methods."""
+
+        from resources.lib.actions import action
+        from resources.lib.actions.folderaction import FolderAction
+
+        item = MediaItem("Video", "https://example.com", media_type=mediatype.VIDEO)
+        item.set_date(2026, 1, 1)
+        parser = MagicMock(handle=1, action=action.LIST_FOLDER)
+        with patch("resources.lib.chn_class.Channel.process_folder_list", return_value=[item]), \
+                patch("xbmcplugin.addSortMethod") as mock_add:
+            FolderAction(parser, self.channel).execute()
+
+        methods = [call[1]["sortMethod"] for call in mock_add.call_args_list]
+        self.assertEqual(methods[0], xbmcplugin.SORT_METHOD_UNSORTED)
+        self.assertIn(xbmcplugin.SORT_METHOD_DATE, methods)
+
 
     def test_create_iptv_epg_queries_the_default_day_range(self) -> None:
         """SUCCESS → a logged-on EPG build requests every day of the default range."""
