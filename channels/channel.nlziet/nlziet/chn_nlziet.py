@@ -118,16 +118,17 @@ class Channel(chn_class.Channel):
         self._add_data_parser(
             "#mainlist",
             preprocessor=self.get_initial_folder_items,
+            requires_logon=True,
         )
 
         if self.is_service:
-            if not self._sync_appconfig(allow_interactive_login=False):
+            if not self._sync_appconfig():
                 Logger.warning("NLZIET: Appconfig sync failed during service init. "
                                "Continuing with the default values.")
             return
 
         for _ in range(APPCONFIG_INIT_RETRY_MAX):
-            if self._sync_appconfig(allow_interactive_login=True):
+            if self._sync_appconfig():
                 break
             if not XbmcWrapper.show_yes_no(
                 "NLZIET",
@@ -386,15 +387,12 @@ class Channel(chn_class.Channel):
 
     # -- Background service ------------------------------------------------
 
-    def _sync_appconfig(self, allow_interactive_login: bool = False) -> bool:
+    def _sync_appconfig(self) -> bool:
         """
         Sync the channel's shared config from the API.
 
-        :param allow_interactive_login: Whether the user may be asked to log in
-                                        again when the session was rejected.
-
         :return: - ``True`` on success,
-                 - ``False`` on any auth, network, or parse failure.
+                 - ``False`` on any network or parse failure.
         """
 
         Logger.debug(f"NLZIET: Syncing appconfig from {self.baseUrl}{API_V7_APPCONFIG}")
@@ -403,12 +401,10 @@ class Channel(chn_class.Channel):
         raw = UriHandler.open(url, additional_headers=self._request_headers)
         status = UriHandler.last_status()
 
-        if status.code == 401 and allow_interactive_login:
-            Logger.warning("NLZIET: Appconfig rejected our session (401) — re-authenticating")
-            result = self._authenticator.log_on()
-            if result.logged_on:
-                raw = UriHandler.open(url, additional_headers=self._request_headers)
-                status = UriHandler.last_status()
+        if status.code == 401:
+            Logger.warning("NLZIET: Appconfig rejected our session, retrying without it")
+            raw = UriHandler.open(url, additional_headers=self._nlziet_headers)
+            status = UriHandler.last_status()
 
         if status.error:
             Logger.error(f"NLZIET: Could not fetch appconfig: {status.code} {status.reason}")

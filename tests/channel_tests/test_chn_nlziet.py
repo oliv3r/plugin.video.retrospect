@@ -284,76 +284,35 @@ class TestNlzietChannel(ChannelTest):
         self.assertEqual(chn_nlziet.Channel.service_interval, chn_nlziet.APPCONFIG_HEARTBEAT_DEFAULT)
 
 
-    def test_appconfig_401_with_interactive_login_reauths_and_retries(self) -> None:
-        """SUCCESS → 401 with allow_interactive_login triggers re-auth, then a retry succeeds."""
+    def test_appconfig_does_not_need_a_valid_login(self) -> None:
+        """SUCCESS → an expired login is left out instead of asking the user to log in."""
 
         import chn_nlziet
-        from resources.lib.authentication.authenticationresult import AuthenticationResult
-        mock_result = AuthenticationResult("user@test.nl")
-        mock_result.logged_on = True
-        calls = {"n": 0}
+        sent = []
 
-        def _open_side_effect(*_args, **_kwargs):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                UriHandler.instance().status = UriStatus(
-                    code=401, url=None, error=True, reason="Unauthorized")
-                return ""
-            UriHandler.instance().status = UriStatus(code=200, url=None, error=False, reason=None)
-            return self._appconfig_raw()
+        def _open(*_args: Any, **kwargs: Any) -> str:
+            sent.append(kwargs["additional_headers"])
+            rejected = "Authorization" in kwargs["additional_headers"]
+            UriHandler.instance().status = UriStatus(
+                code=401 if rejected else 200, url=None, error=rejected, reason=None)
+            return "" if rejected else self._appconfig_raw()
 
-        with patch("resources.lib.urihandler.UriHandler.open", side_effect=_open_side_effect), \
-                patch.object(self.channel._authenticator, "log_on",
-                            return_value=mock_result) as mock_log_on:
-            result = self.channel._sync_appconfig(allow_interactive_login=True)
-        self.assertTrue(result)
-        mock_log_on.assert_called_once()
-        self.assertEqual(calls["n"], 2)
+        self.channel._handler._access_token = "expired"
+        with patch("resources.lib.urihandler.UriHandler.open", side_effect=_open), \
+                patch.object(self.channel._authenticator, "log_on") as mock_log_on:
+            self.assertTrue(self.channel._sync_appconfig())
+        self.assertEqual(len(sent), 2)
+        mock_log_on.assert_not_called()
         self.assertEqual(chn_nlziet.Channel._appconfig_fail_count, 0)
 
 
-    def test_appconfig_401_with_interactive_login_reauth_fails_counts_as_failure(self) -> None:
-        """SUCCESS → 401 with allow_interactive_login and a failed re-auth counts as one failure."""
+    def test_main_list_asks_to_log_in(self) -> None:
+        """SUCCESS → opening the channel without a login starts one."""
 
-        import chn_nlziet
-        from resources.lib.authentication.authenticationresult import AuthenticationResult
-        mock_result = AuthenticationResult("")
-        mock_result.logged_on = False
-
-        with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
-                patch.object(self.channel._authenticator, "log_on",
-                            return_value=mock_result) as mock_log_on:
-            UriHandler.instance().status = UriStatus(
-                code=401, url=None, error=True, reason="Unauthorized")
-            result = self.channel._sync_appconfig(allow_interactive_login=True)
-        self.assertFalse(result)
-        mock_log_on.assert_called_once()
-        self.assertEqual(chn_nlziet.Channel._appconfig_fail_count, 1)
-
-
-    def test_appconfig_401_without_interactive_login_skips_reauth(self) -> None:
-        """SUCCESS → 401 without allow_interactive_login (e.g. from the background
-        service) does not attempt re-auth, since no user is present to complete
-        a device-flow prompt."""
-
-        with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
-                patch.object(self.channel._authenticator, "log_on") as mock_log_on:
-            UriHandler.instance().status = UriStatus(
-                code=401, url=None, error=True, reason="Unauthorized")
-            self.channel._sync_appconfig()
-        mock_log_on.assert_not_called()
-
-
-    def test_appconfig_non_401_error_skips_reauth(self) -> None:
-        """SUCCESS → a non-401 error (e.g. 503) does not attempt re-auth, even
-        with allow_interactive_login — a service outage has no login-based fix."""
-
-        with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
-                patch.object(self.channel._authenticator, "log_on") as mock_log_on:
-            UriHandler.instance().status = UriStatus(
-                code=503, url=None, error=True, reason="Service Unavailable")
-            self.channel._sync_appconfig(allow_interactive_login=True)
-        mock_log_on.assert_not_called()
+        with patch.object(self.channel, "log_on", return_value=False) as mock_log_on, \
+                patch("resources.lib.xbmcwrapper.XbmcWrapper.show_notification"):
+            self.assertIsNone(self.channel.process_folder_list(None))
+        mock_log_on.assert_called_once_with()
 
 
     def test_service_update_uses_the_tokens_from_the_settings(self) -> None:
@@ -373,16 +332,14 @@ class TestNlzietChannel(ChannelTest):
         self.assertEqual(handler._refresh_token, "new")
 
 
-    def test_service_update_does_not_allow_interactive_login(self) -> None:
-        """SUCCESS → service_update()'s appconfig sync never allows interactive
-        login recovery — the background service has no user present."""
+    def test_service_update_does_not_log_on(self) -> None:
+        """SUCCESS → the background service never asks the user to log in."""
 
-        with patch.object(self.channel, "_sync_appconfig",
-                          wraps=self.channel._sync_appconfig) as mock_sync, \
-                patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
-                patch.object(self.channel._authenticator, "active_authentication"):
+        with patch("resources.lib.urihandler.UriHandler.open", return_value=""), \
+                patch.object(self.channel._authenticator, "active_authentication"), \
+                patch.object(self.channel._authenticator, "log_on") as mock_log_on:
             self.channel.service_update()
-        mock_sync.assert_called_once_with()
+        mock_log_on.assert_not_called()
 
 
     def test_stale_by_count_resets_poll_interval_but_preserves_block_state(self) -> None:
@@ -710,7 +667,7 @@ class TestNlzietChannel(ChannelTest):
             channel = chn_nlziet.Channel(channel_info)
 
         self.assertIsNotNone(channel)
-        mock_sync.assert_called_once_with(allow_interactive_login=False)
+        mock_sync.assert_called_once_with()
         mock_yes_no.assert_not_called()
         mock_dialog.assert_not_called()
 
@@ -764,19 +721,6 @@ class TestNlzietChannel(ChannelTest):
 
         self.assertEqual(chn_nlziet.Channel.service_interval, 120)
         mock_yes_no.assert_not_called()
-
-
-    def test_init_interactive_requests_an_interactive_sync(self) -> None:
-        """SUCCESS → non-service init still allows the interactive login recovery."""
-
-        import chn_nlziet
-        channel_info = self._get_channel_info()
-        with patch.object(chn_nlziet.Channel, "is_service", False), \
-                patch.object(chn_nlziet.Channel, "_sync_appconfig",
-                             return_value=True) as mock_sync:
-            chn_nlziet.Channel(channel_info)
-
-        mock_sync.assert_called_once_with(allow_interactive_login=True)
 
 
     def test_init_interactive_still_prompts_and_raises_when_every_sync_fails(self) -> None:
